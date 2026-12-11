@@ -1,12 +1,23 @@
 ﻿# Разовая установка: модель распознавания и onnxruntime.dll в dist\.
 # Запуск: powershell -ExecutionPolicy Bypass -File setup.ps1
+# Для переносной сборки: powershell -ExecutionPolicy Bypass -File setup.ps1 -Target .
 # Уже скачанное (с нужным размером) повторно не качается.
+
+param([string]$Target)
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-$dist = Join-Path $PSScriptRoot 'dist'
+$dist = if ([string]::IsNullOrWhiteSpace($Target)) {
+    Join-Path $PSScriptRoot 'dist'
+}
+elseif ([IO.Path]::IsPathRooted($Target)) {
+    $Target
+}
+else {
+    Join-Path $PSScriptRoot $Target
+}
 $modelDir = Join-Path $dist 'model'
 
 $modelCommit = '70b2e510c7d756ef5c4d6b98a74a9a8c53775ccf'
