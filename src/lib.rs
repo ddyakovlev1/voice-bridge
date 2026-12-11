@@ -6,6 +6,8 @@ pub mod cleanup;
 pub mod config;
 pub mod hook;
 pub mod hotkey;
+pub mod icons;
 pub mod inject;
 pub mod overlay;
+pub mod theme;
 pub mod tray;

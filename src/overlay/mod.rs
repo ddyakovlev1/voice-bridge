@@ -1,21 +1,35 @@
-//! Полоска-индикатор внизу экрана: поверх всех окон, не забирает фокус и пропускает мышь.
+//! Пилюля-индикатор внизу экрана: поверх всех окон, не забирает фокус и пропускает мышь.
+//! Рисуется на холсте (`render`), в окно выводится с попиксельной прозрачностью.
+//! Появляется и уходит плавно (`duration-appear`, `ease-out`); при отключённых
+//! анимациях Windows — мгновенно.
+
+mod render;
 
 use std::cell::RefCell;
 use std::io;
 use std::ptr::{null, null_mut};
+use std::time::Instant;
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
+pub use render::{BARS, Frame, Tone, margin, pill_size, render, tone_of};
+
+use crate::hotkey::{Hotkey, Input, MouseButton};
+use crate::theme;
+
 const CLASS: &str = "VoiceBridgeOverlay";
-const HEIGHT: i32 = 44;
-const MIN_WIDTH: i32 = 220;
-const PADDING: i32 = 18;
-const DOT: i32 = 12;
-const BARS: usize = 28;
+const TIMER: usize = 1;
+/// Кадр анимации, мс (~60 кадров/с).
+const FRAME_MS: u32 = 16;
+/// Расстояние от нижнего края рабочей области до пилюли, px при 96 DPI.
+const BOTTOM_GAP: i32 = 28;
+/// На сколько пилюля «въезжает» снизу при появлении, px при 96 DPI.
+const SLIDE: i32 = 8;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum OverlayState {
@@ -28,18 +42,23 @@ pub enum OverlayState {
 }
 
 struct View {
+    window: HWND,
     state: OverlayState,
     /// Последние значения громкости, новое — справа.
     levels: [f32; BARS],
+    keys: Vec<String>,
     dpi: i32,
+    work: RECT,
+    /// Текущая видимость 0..1 и откуда/куда она идёт.
+    visible: f32,
+    from: f32,
+    target: f32,
+    started: Instant,
+    spin_started: Instant,
 }
 
 thread_local! {
-    static VIEW: RefCell<View> = const { RefCell::new(View {
-        state: OverlayState::Hidden,
-        levels: [0.0; BARS],
-        dpi: 96,
-    }) };
+    static VIEW: RefCell<Option<View>> = const { RefCell::new(None) };
 }
 
 pub struct Overlay {
@@ -48,70 +67,6 @@ pub struct Overlay {
 
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
-}
-
-fn rgb(r: u8, g: u8, b: u8) -> u32 {
-    u32::from(r) | u32::from(g) << 8 | u32::from(b) << 16
-}
-
-fn text_of(state: &OverlayState) -> &str {
-    match state {
-        OverlayState::Processing => "Распознаю…",
-        OverlayState::Loading => "Загружаю модель…",
-        OverlayState::Capture => "Зажмите клавиши и отпустите",
-        OverlayState::Message(text) => text,
-        OverlayState::Hidden | OverlayState::Recording { .. } => "",
-    }
-}
-
-fn font(dpi: i32) -> HFONT {
-    let face = wide("Segoe UI");
-    // SAFETY: строка с нулём на конце.
-    unsafe {
-        CreateFontW(
-            -15 * dpi / 96,
-            0,
-            0,
-            0,
-            FW_NORMAL as i32,
-            0,
-            0,
-            0,
-            DEFAULT_CHARSET.into(),
-            OUT_DEFAULT_PRECIS.into(),
-            CLIP_DEFAULT_PRECIS.into(),
-            CLEARTYPE_QUALITY.into(),
-            0,
-            face.as_ptr(),
-        )
-    }
-}
-
-fn text_width(window: HWND, text: &str, dpi: i32) -> i32 {
-    let text = wide(text);
-    let mut rect = RECT {
-        left: 0,
-        top: 0,
-        right: 0,
-        bottom: 0,
-    };
-    // SAFETY: всё созданное здесь же освобождается.
-    unsafe {
-        let dc = GetDC(window);
-        let font = font(dpi);
-        let previous = SelectObject(dc, font);
-        DrawTextW(
-            dc,
-            text.as_ptr(),
-            -1,
-            &mut rect,
-            DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX,
-        );
-        SelectObject(dc, previous);
-        DeleteObject(font);
-        ReleaseDC(window, dc);
-    }
-    rect.right
 }
 
 /// Рабочая область и разрешение монитора с активным окном.
@@ -126,6 +81,128 @@ fn target_monitor() -> (RECT, i32) {
         GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y);
         (info.rcWork, x as i32)
     }
+}
+
+/// Названия зажатых сейчас клавиш и кнопок.
+fn held_names() -> Vec<String> {
+    let mut names = Vec::new();
+    for vk in (0x01u16..=0xFE).filter(|vk| !matches!(vk, 0x03 | 0x07 | 0x0A..=0x0B | 0x10..=0x12)) {
+        // SAFETY: чтение состояния клавиши без побочных эффектов.
+        let down = unsafe { GetAsyncKeyState(i32::from(vk)) } as u16 & 0x8000 != 0;
+        if !down {
+            continue;
+        }
+        let input = match vk {
+            0x01 => Input::Mouse(MouseButton::Left),
+            0x02 => Input::Mouse(MouseButton::Right),
+            0x04 => Input::Mouse(MouseButton::Middle),
+            0x05 => Input::Mouse(MouseButton::X1),
+            0x06 => Input::Mouse(MouseButton::X2),
+            _ => Input::Key(vk),
+        };
+        let name = Hotkey(vec![input]).to_string();
+        if !name.starts_with("Клавиша ") {
+            names.push(name);
+        }
+    }
+    names
+}
+
+impl View {
+    /// Двигает видимость по времени. Возвращает, идёт ли ещё анимация.
+    fn advance(&mut self) -> bool {
+        if self.visible == self.target {
+            return false;
+        }
+        let elapsed = self.started.elapsed().as_millis() as f32;
+        let t = (elapsed / theme::DURATION_APPEAR as f32).min(1.0);
+        self.visible = if !theme::animations_enabled() || t >= 1.0 {
+            self.target
+        } else {
+            self.from + (self.target - self.from) * theme::ease_out(t)
+        };
+        if self.visible == 0.0 {
+            // погасла совсем: следующее появление начинается с чистого листа
+            self.state = OverlayState::Hidden;
+        }
+        self.visible != self.target
+    }
+
+    fn spinning(&self) -> bool {
+        matches!(self.state, OverlayState::Processing | OverlayState::Loading)
+    }
+
+    /// Угол знака загрузки: оборот за `duration-spin`, плавный разгон и торможение.
+    fn spin_angle(&self) -> f32 {
+        let period = theme::DURATION_SPIN as f32;
+        let phase = (self.spin_started.elapsed().as_millis() as f32 % period) / period;
+        theme::ease_in_out(phase) * std::f32::consts::TAU
+    }
+
+    fn paint(&self) {
+        let frame = Frame {
+            state: &self.state,
+            levels: &self.levels,
+            keys: &self.keys,
+            spin: self.spin_angle(),
+            dpi: self.dpi,
+            max_width: self.work.right - self.work.left - 2 * margin(self.dpi),
+        };
+        let canvas = render(&frame);
+        let (width, height) = (canvas.width as i32, canvas.height as i32);
+        let m = margin(self.dpi);
+        let x = (self.work.left + self.work.right - width) / 2;
+        let rest = self.work.bottom - render::scale(BOTTOM_GAP, self.dpi) - height + m;
+        let slide = ((1.0 - self.visible) * render::scale(SLIDE, self.dpi) as f32) as i32;
+        // SAFETY: окно живо всё время работы программы.
+        unsafe {
+            if self.target > 0.0 || self.visible > 0.0 {
+                SetWindowPos(
+                    self.window,
+                    HWND_TOPMOST,
+                    x,
+                    rest + slide,
+                    width,
+                    height,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
+            }
+        }
+        // SAFETY: окно живо всё время работы программы.
+        unsafe {
+            canvas.present(
+                self.window,
+                x,
+                rest + slide,
+                (self.visible * 255.0).round() as u8,
+            );
+        }
+    }
+}
+
+/// Один шаг: анимация, ключи захвата, перерисовка, остановка таймера, когда делать нечего.
+fn tick() {
+    VIEW.with_borrow_mut(|slot| {
+        let Some(view) = slot.as_mut() else { return };
+        let animating = view.advance();
+        if view.state == OverlayState::Capture {
+            view.keys = held_names();
+        }
+        if view.visible > 0.0 {
+            view.paint();
+        }
+        if view.visible == 0.0 && view.target == 0.0 {
+            // SAFETY: окно живо.
+            unsafe { ShowWindow(view.window, SW_HIDE) };
+        }
+        let busy = animating
+            || view.spinning()
+            || (view.state == OverlayState::Capture && view.visible > 0.0);
+        if !busy {
+            // SAFETY: таймер своего окна.
+            unsafe { KillTimer(view.window, TIMER) };
+        }
+    });
 }
 
 impl Overlay {
@@ -150,8 +227,8 @@ impl Overlay {
                 WS_POPUP,
                 0,
                 0,
-                MIN_WIDTH,
-                HEIGHT,
+                1,
+                1,
                 null_mut(),
                 null_mut(),
                 instance,
@@ -160,137 +237,86 @@ impl Overlay {
             if window.is_null() {
                 return Err(io::Error::last_os_error());
             }
-            SetLayeredWindowAttributes(window, 0, 235, LWA_ALPHA);
+            VIEW.with_borrow_mut(|view| {
+                *view = Some(View {
+                    window,
+                    state: OverlayState::Hidden,
+                    levels: [0.0; BARS],
+                    keys: Vec::new(),
+                    dpi: 96,
+                    work: RECT {
+                        left: 0,
+                        top: 0,
+                        right: 0,
+                        bottom: 0,
+                    },
+                    visible: 0.0,
+                    from: 0.0,
+                    target: 0.0,
+                    started: Instant::now(),
+                    spin_started: Instant::now(),
+                });
+            });
             Ok(Overlay { window })
         }
     }
 
     pub fn show(&self, state: OverlayState) {
-        if state == OverlayState::Hidden {
-            VIEW.with_borrow_mut(|view| view.state = state);
-            // SAFETY: окно живо всё время работы программы.
-            unsafe { ShowWindow(self.window, SW_HIDE) };
-            return;
-        }
-        // уровень приходит часто: положение окна пересчитывается только при смене вида
-        let changed = VIEW.with_borrow_mut(|view| {
-            let changed = std::mem::discriminant(&view.state) != std::mem::discriminant(&state)
-                || matches!(state, OverlayState::Message(_)) && view.state != state;
+        VIEW.with_borrow_mut(|slot| {
+            let Some(view) = slot.as_mut() else { return };
+            let hiding = state == OverlayState::Hidden;
+            let new_kind = std::mem::discriminant(&view.state) != std::mem::discriminant(&state);
             if let OverlayState::Recording { level } = state {
-                if changed {
+                if new_kind {
                     view.levels = [0.0; BARS];
                 }
                 view.levels.rotate_left(1);
                 view.levels[BARS - 1] = level;
             }
-            view.state = state.clone();
-            changed
-        });
-        if changed {
-            self.place(&state);
-        }
-        // SAFETY: окно живо.
-        unsafe {
-            InvalidateRect(self.window, null(), 0);
-            UpdateWindow(self.window);
-        }
-    }
-
-    fn place(&self, state: &OverlayState) {
-        let (work, dpi) = target_monitor();
-        VIEW.with_borrow_mut(|view| view.dpi = dpi);
-        let scale = |v: i32| v * dpi / 96;
-        let height = scale(HEIGHT);
-        let width = scale(MIN_WIDTH)
-            .max(text_width(self.window, text_of(state), dpi) + scale(PADDING * 2))
-            .min(work.right - work.left);
-        let x = (work.left + work.right - width) / 2;
-        let y = work.bottom - height - scale(28);
-        // SAFETY: регион после SetWindowRgn принадлежит системе.
-        unsafe {
-            let region = CreateRoundRectRgn(0, 0, width + 1, height + 1, height, height);
-            SetWindowRgn(self.window, region, 0);
-            SetWindowPos(
-                self.window,
-                HWND_TOPMOST,
-                x,
-                y,
-                width,
-                height,
-                SWP_NOACTIVATE,
-            );
-            ShowWindow(self.window, SW_SHOWNOACTIVATE);
-        }
-    }
-}
-
-/// # Safety
-/// `dc` — действительный контекст устройства.
-unsafe fn fill(dc: HDC, rect: RECT, color: u32) {
-    // SAFETY: кисть освобождается здесь же.
-    unsafe {
-        let brush = CreateSolidBrush(color);
-        FillRect(dc, &rect, brush);
-        DeleteObject(brush);
-    }
-}
-
-/// # Safety
-/// `dc` — действительный контекст устройства.
-unsafe fn draw(dc: HDC, area: RECT, view: &View) {
-    let scale = |v: i32| v * view.dpi / 96;
-    let middle = (area.top + area.bottom) / 2;
-    // SAFETY: созданные объекты освобождаются после того, как выбраны прежние.
-    unsafe {
-        fill(dc, area, rgb(32, 32, 36));
-        if let OverlayState::Recording { .. } = view.state {
-            let brush = CreateSolidBrush(rgb(235, 64, 52));
-            let previous_brush = SelectObject(dc, brush);
-            let previous_pen = SelectObject(dc, GetStockObject(NULL_PEN));
-            let left = scale(PADDING);
-            Ellipse(
-                dc,
-                left,
-                middle - scale(DOT) / 2,
-                left + scale(DOT) + 1,
-                middle + scale(DOT) / 2 + 1,
-            );
-            SelectObject(dc, previous_pen);
-            SelectObject(dc, previous_brush);
-            DeleteObject(brush);
-
-            let start = left + scale(DOT + 12);
-            let step = (area.right - scale(PADDING) - start) / BARS as i32;
-            for (i, level) in view.levels.iter().enumerate() {
-                let half = (scale(2) + (level * scale(24) as f32) as i32) / 2;
-                let x = start + i as i32 * step;
-                let bar = RECT {
-                    left: x,
-                    top: middle - half.max(1),
-                    right: x + (step - scale(2)).max(1),
-                    bottom: middle + half.max(1),
-                };
-                fill(dc, bar, rgb(230, 230, 235));
+            if new_kind && state == OverlayState::Capture {
+                view.keys.clear();
             }
-        } else {
-            let text = wide(text_of(&view.state));
-            let font = font(view.dpi);
-            let previous = SelectObject(dc, font);
-            SetBkMode(dc, TRANSPARENT as i32);
-            SetTextColor(dc, rgb(240, 240, 244));
-            let mut rect = area;
-            rect.left += scale(PADDING) / 2;
-            rect.right -= scale(PADDING) / 2;
-            DrawTextW(
-                dc,
-                text.as_ptr(),
-                -1,
-                &mut rect,
-                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
-            );
-            SelectObject(dc, previous);
-            DeleteObject(font);
-        }
+            if new_kind && matches!(state, OverlayState::Processing | OverlayState::Loading) {
+                view.spin_started = Instant::now();
+            }
+            if hiding {
+                // последнее содержимое остаётся на экране, пока пилюля гаснет
+                if view.target != 0.0 {
+                    view.from = view.visible;
+                    view.target = 0.0;
+                    view.started = Instant::now();
+                }
+                if view.visible == 0.0 {
+                    return;
+                }
+            } else {
+                if view.target != 1.0 {
+                    view.from = view.visible;
+                    view.target = 1.0;
+                    view.started = Instant::now();
+                    let (work, dpi) = target_monitor();
+                    view.work = work;
+                    view.dpi = dpi;
+                }
+                view.state = state;
+            }
+            view.advance();
+            if view.visible > 0.0 {
+                view.paint();
+            }
+            // SAFETY: таймер своего окна; повторная установка только перезапускает его.
+            unsafe {
+                if view.visible != view.target
+                    || view.spinning()
+                    || view.state == OverlayState::Capture
+                {
+                    SetTimer(view.window, TIMER, FRAME_MS, None);
+                } else if view.target == 0.0 {
+                    ShowWindow(view.window, SW_HIDE);
+                }
+            }
+        });
+        let _ = self.window;
     }
 }
 
@@ -300,25 +326,10 @@ unsafe extern "system" fn window_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    if message != WM_PAINT {
-        // SAFETY: остальное обрабатывает система.
-        return unsafe { DefWindowProcW(window, message, wparam, lparam) };
+    if message == WM_TIMER && wparam == TIMER {
+        tick();
+        return 0;
     }
-    // SAFETY: рисуем в буфер и копируем целиком, чтобы полоска не мигала.
-    unsafe {
-        let mut paint: PAINTSTRUCT = std::mem::zeroed();
-        let dc = BeginPaint(window, &mut paint);
-        let mut area: RECT = std::mem::zeroed();
-        GetClientRect(window, &mut area);
-        let buffer = CreateCompatibleDC(dc);
-        let bitmap = CreateCompatibleBitmap(dc, area.right, area.bottom);
-        let previous = SelectObject(buffer, bitmap);
-        VIEW.with_borrow(|view| draw(buffer, area, view));
-        BitBlt(dc, 0, 0, area.right, area.bottom, buffer, 0, 0, SRCCOPY);
-        SelectObject(buffer, previous);
-        DeleteObject(bitmap);
-        DeleteDC(buffer);
-        EndPaint(window, &paint);
-    }
-    0
+    // SAFETY: остальное обрабатывает система.
+    unsafe { DefWindowProcW(window, message, wparam, lparam) }
 }
