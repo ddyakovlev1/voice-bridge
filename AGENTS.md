@@ -3,6 +3,39 @@
 
 Локальная программа в трее: зажал горячую клавишу — говоришь — текст вставляется туда, где курсор.
 
+Устройство, потоки данных, соглашения: `docs/architecture.md`. Решения и их причины: `docs/adr/`.
+
+## Команды
+
+- Установка модели и `onnxruntime.dll` в `dist\` (один раз): `powershell -ExecutionPolicy Bypass -File setup.ps1`
+- Сборка release, exe кладётся в `dist\`: `powershell -ExecutionPolicy Bypass -File build.ps1`
+- Полная проверка (64 теста): `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test`
+- Один тестовый файл (есть `cleanup config hotkey icons screens theme transcribe windows`): `cargo test --test hotkey`
+- Распознать wav (у exe нет консоли, вывод читается только так): `Start-Process -Wait -NoNewWindow -RedirectStandardOutput out.txt -FilePath .\dist\voice-bridge.exe -ArgumentList '--transcribe','файл.wav'`
+
+## Где что
+
+- `src/main.rs` — без аргументов `app::run()`, с `--transcribe <wav>` разовое распознавание и выход.
+- `src/app/mod.rs` — окно-диспетчер, события хука и рабочей нити, таймеры, запись; `src/app/worker.rs` — нить с моделью, выгрузка в простое, печать текста.
+- `src/hook/mod.rs` — низкоуровневые хуки клавиатуры и мыши в своей нити; `src/hotkey/mod.rs` — чистая логика жеста (`Recognizer`), без Win32.
+- `src/asr/mod.rs` — `Engine` (энкодер, декодер, joint); `src/asr/runtime.rs` — загрузка dll и сессии; `src/asr/features.rs` — мел-признаки; `src/asr/chunks.rs` — нарезка длинной записи.
+- `src/cleanup.rs` — очистка текста правилами; `src/inject/mod.rs` — `SendInput` и буфер обмена; `src/audio/mod.rs` — микрофон.
+- `src/config.rs` — `settings.json` рядом с exe, типы клавиш; `src/autostart/mod.rs` — ключ реестра `Run`.
+- `src/theme`, `src/icons`, `src/overlay`, `src/tray` — собственная отрисовка индикатора, меню и значка.
+- `tests/transcribe.rs` — сквозной тест через exe; `tests/fixtures/privet-16k-mono.wav` — образец.
+
+## Подводные камни
+
+- Тулчейн Rust `windows-gnu` без gcc, windres, cmake: крейты с C-сборкой, `windows-link`/raw-dylib и ресурсы (иконка, манифест) не собираются. Иконку и DPI задавать в рантайме; Win32 брать из `windows-sys 0.59`, нужные модули включать в `features` в `Cargo.toml`.
+- `ort` подключён без `load-dynamic`, dll грузится своим кодом через `ort::set_api` (`docs/adr/0003-ort-bez-load-dynamic-cherez-set-api.md`); набор функций не менять. `onnxruntime.dll` грузить только по абсолютному пути от `current_exe()`: в System32 лежит чужая старая.
+- Все пути (`settings.json`, `model\`, dll) считаются от `current_exe()`, не от текущего каталога.
+- Тесты `transcribe` падают, пока `dist\model` и `dist\onnxruntime.dll` не поставлены `setup.ps1`.
+- Настоящий `settings.json` рядом с рабочим exe (создаётся при первом запуске) и ключ реестра `HKCU\...\Run` при проверках не трогать. `autostart::refresh()` на старте переписывает запись `Run` на путь любой запущенной копии — запускать копию exe из другой папки.
+- Хуки и синтетический ввод в чужие окна не проверять. Тесты `tests/windows.rs` управляют только своими окнами.
+- Запущенный `dist\voice-bridge.exe` блокирует копирование: `build.ps1` упадёт, пока программа в трее не закрыта.
+- `tests/screens/` — вывод `tests/screens.rs`, в git не коммитится; как и `dist/`, `target/`.
+- Тексты для пользователя по-русски, имена в коде по-английски; цвета в hex только в `src/theme` (тест `tests/theme.rs` это проверяет).
+
 ## Как здесь работает Autopilot
 
 Сборка ведётся навыком `/autopilot`. Требования, спецификация и таски — в `.autopilot/`.

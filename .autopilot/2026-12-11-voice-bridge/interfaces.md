@@ -77,3 +77,21 @@ Win32:
 - первый запуск = нет `settings.json`: показать уведомление и сразу сохранить файл;
 - выгрузка модели: отключить арену CPU и memory pattern, иначе память может не освободиться;
 - `autostart::is_enabled` учитывает и `Explorer\StartupApproved\Run`; путь в кавычках.
+
+## Построено таском 01
+- `config::{Settings{hotkey, memory_mode, microphone}: Default, load(&Path), save(&Path) -> io::Result<()>}`; `config::{Hotkey(Vec<Input>), Input::{Key(u16), Mouse(MouseButton), WheelUp, WheelDown}, MouseButton::{Left, Right, Middle, X1, X2}, MemoryMode}` — типы клавиш объявлены в `config`, `hotkey` их реэкспортирует и добавляет `Display`.
+- `asr::{init_runtime(&Path), Engine::load(&Path), Engine::transcribe(&mut self, &[f32]), wav::read_16k(&Path), wav::resample_to_16k(&[f32], u32), SAMPLE_RATE, Error, Result}`; `cleanup::clean(&str) -> String`.
+- Зависимости windows-gnu: крейты на `windows-link`/raw-dylib не собираются (нет `as`). Брать `windows-sys 0.59` и `cpal 0.15`.
+- `ort` — без `std`/`load-dynamic`/`ndarray` (feature `alternative-backend`), DLL грузится своим кодом через `ort::set_api`. Не менять.
+- Замеры (release, i5-12450H): фраза 9 с → 0,34–0,46 с; память с моделью 302–315 МБ (пик при загрузке ~550), после выгрузки 37 МБ.
+
+## Построено таском 02
+- `hotkey::{Recognizer::{new, on_input, on_tick, on_move(dx,dy,at), deadline, watches_movement, visible_held, reset, forget}, Capture::{new(at), on_input, on_tick, deadline, is_finished, forget}, CaptureOutcome::{Assigned(Hotkey), Cancelled}, Action::{Start, Stop, Cancel, Replay(Input), Press(Input), Mask}, Hotkey: Display}`; время — `Duration` от общей точки.
+- `hook::{Hook::{install(Hotkey, sink), set_hotkey, start_capture, reset}, HookEvent::{Start, Stop, Cancel, Captured}}`.
+- `audio::{list_devices, Recorder::{start, fell_back, level, finish}, has_sound, MAX_SECONDS}`; `inject::{type_text -> Result<(), InjectError::{Elevated, Blocked}>, copy_to_clipboard, is_down, OWN_INPUT}`.
+- `autostart::{is_enabled, set, refresh}`; `overlay::{Overlay::{new, show}, OverlayState}`; `tray::{TrayCommand, MenuState, Tray}`; `app::run() -> ExitCode`.
+- Зависимости: `cpal 0.15`, `windows-sys 0.59`.
+
+## Построено таском 03
+- `theme::{Color, токены-константы, cubic_bezier, ease_out, ease_in_out, animations_enabled, Canvas, Rect, TextStyle, measure_text}`; hex только в `theme` (тест проверяет).
+- `icons::{Icon, draw, draw_with, app_icon(size, Color)}`; `overlay::{Frame, render, pill_size, margin, tone_of, Tone, BARS}`; `tray::{show_menu, icon_image, icon_size_for_dpi, menu_preview}`. Меню трея — собственные окна, не системное.
