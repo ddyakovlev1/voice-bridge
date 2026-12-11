@@ -7,9 +7,9 @@ use std::env;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::ptr::{null, null_mut};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -63,6 +63,8 @@ struct App {
     window: HWND,
     settings: Settings,
     settings_path: PathBuf,
+    /// Список микрофонов, обновляется в фоне: меню не должно ждать перечисления.
+    devices: Arc<Mutex<Vec<String>>>,
     tray: Tray,
     overlay: Overlay,
     hook: Hook,
@@ -288,6 +290,12 @@ impl App {
     }
 }
 
+/// Обновляет список микрофонов в фоне, чтобы открытие меню не ждало WASAPI.
+fn refresh_devices(devices: Arc<Mutex<Vec<String>>>) {
+    let list = audio::list_devices();
+    *devices.lock().unwrap_or_else(PoisonError::into_inner) = list;
+}
+
 /// Меню открывается вне заимствования: пока оно открыто, окно получает сообщения.
 fn open_menu(window: HWND) {
     thread_local! {
@@ -296,16 +304,24 @@ fn open_menu(window: HWND) {
     if OPEN.replace(true) {
         return;
     }
-    let state = with_app(|app| MenuState {
-        hotkey: app.settings.hotkey.to_string(),
-        autostart: autostart::is_enabled(),
-        memory_mode: app.settings.memory_mode,
-        microphone: app.settings.microphone.clone(),
-        devices: Vec::new(),
+    let prepared = with_app(|app| {
+        let devices = app
+            .devices
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let state = MenuState {
+            hotkey: app.settings.hotkey.to_string(),
+            autostart: autostart::is_enabled(),
+            memory_mode: app.settings.memory_mode,
+            microphone: app.settings.microphone.clone(),
+            devices,
+        };
+        (state, app.devices.clone())
     });
-    if let Some(mut state) = state {
-        // список обновляется при каждом открытии
-        state.devices = audio::list_devices();
+    if let Some((state, devices)) = prepared {
+        // список обновится к следующему открытию, а меню появится сразу
+        thread::spawn(move || refresh_devices(devices));
         if let Some(command) = tray::show_menu(window, &state) {
             with_app(|app| app.on_command(command));
         }
@@ -467,11 +483,14 @@ pub fn run() -> ExitCode {
     // сразу при запуске: заодно видно, всё ли установлено
     let _ = jobs.send(Job::Load);
 
+    let devices = Arc::new(Mutex::new(audio::list_devices()));
+
     let mut app = App {
         window,
         tray: Tray::new(window),
         settings,
         settings_path,
+        devices,
         overlay,
         hook,
         jobs,

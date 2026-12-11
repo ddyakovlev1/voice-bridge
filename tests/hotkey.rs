@@ -145,13 +145,23 @@ fn escape_cancels_and_does_not_reach_the_application() {
 
 #[test]
 fn short_press_of_a_printing_key_is_replayed() {
-    for input in [key(A), key(SPACE), key(BACKSPACE), X1, LEFT] {
+    for input in [key(A), key(SPACE), key(BACKSPACE), LEFT] {
         let mut r = recognizer(&[input]);
         swallows(down(&mut r, input, 0), &[]);
         assert_eq!(r.deadline(), Some(ms(350)));
         passes(r.on_tick(ms(340)), &[]);
         swallows(up(&mut r, input, 349), &[Action::Replay(input)]);
         assert_eq!(r.deadline(), None);
+    }
+}
+
+#[test]
+fn side_button_starts_immediately() {
+    for input in [X1, Input::Mouse(MouseButton::X2)] {
+        let mut r = recognizer(&[input]);
+        swallows(down(&mut r, input, 0), &[Action::Start]);
+        assert_eq!(r.deadline(), None);
+        swallows(up(&mut r, input, 150), &[Action::Stop]);
     }
 }
 
@@ -196,14 +206,6 @@ fn dragging_with_the_left_button_does_not_record() {
     passes(r.on_move(12, 0, ms(100)), &[Action::Press(LEFT)]);
     passes(r.on_tick(ms(400)), &[]);
     passes(up(&mut r, LEFT, 900), &[]);
-}
-
-#[test]
-fn movement_does_not_matter_for_side_buttons() {
-    let mut r = recognizer(&[X1]);
-    down(&mut r, X1, 0);
-    passes(r.on_move(40, 40, ms(100)), &[]);
-    passes(r.on_tick(ms(350)), &[Action::Start]);
 }
 
 #[test]

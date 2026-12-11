@@ -191,6 +191,7 @@ impl Overlay {
             let mut wc: WNDCLASSW = std::mem::zeroed();
             wc.lpfnWndProc = Some(window_proc);
             wc.hInstance = instance;
+            wc.hCursor = LoadCursorW(null_mut(), IDC_ARROW);
             wc.lpszClassName = class.as_ptr();
             RegisterClassW(&wc);
             let window = CreateWindowExW(

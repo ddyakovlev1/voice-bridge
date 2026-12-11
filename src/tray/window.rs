@@ -496,6 +496,7 @@ pub(super) fn run(app_window: HWND, entries: Vec<Entry>) -> Option<TrayCommand> 
         let mut wc: WNDCLASSW = std::mem::zeroed();
         wc.lpfnWndProc = Some(window_proc);
         wc.hInstance = GetModuleHandleW(null());
+        wc.hCursor = LoadCursorW(null_mut(), IDC_ARROW);
         wc.lpszClassName = class.as_ptr();
         RegisterClassW(&wc);
         let root_window = create(&class, 0);
@@ -531,6 +532,8 @@ pub(super) fn run(app_window: HWND, entries: Vec<Entry>) -> Option<TrayCommand> 
         SetForegroundWindow(root_window);
         SetFocus(root_window);
         SetCapture(root_window);
+        // оболочка могла оставить «крутящийся» курсор после щелчка по значку
+        SetCursor(LoadCursorW(null_mut(), IDC_ARROW));
 
         let mut msg: MSG = std::mem::zeroed();
         loop {

@@ -59,7 +59,10 @@ fn is_wheel(input: Input) -> bool {
 /// Что при коротком нажатии должно работать как обычно.
 fn is_deferrable(input: Input) -> bool {
     match input {
-        Input::Mouse(_) => true,
+        // левая, правая и средняя кнопки остаются обычными для кликов, прокрутки
+        // и перетаскивания; боковые кнопки — отдельные горячие клавиши, им задержка не нужна
+        Input::Mouse(MouseButton::Left | MouseButton::Right | MouseButton::Middle) => true,
+        Input::Mouse(_) => false,
         // буквы, цифры, пробел, Enter, Tab, Backspace, стрелки, знаки, цифровой блок
         Input::Key(vk) => matches!(
             vk,
