@@ -1,0 +1,2 @@
+# Внутренние материалы сборки не должны попадать в статистику языков GitHub.
+.autopilot/** linguist-documentation
