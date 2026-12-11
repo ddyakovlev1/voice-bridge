@@ -2,7 +2,7 @@ window.STATE =
 {
   "version": 2,
   "slug": "voice-bridge-polish",
-  "dir": "2026-12-11-voice-bridge-polish--wip",
+  "dir": "2026-12-11-voice-bridge-polish",
   "title": "Компактная плашка записи и мгновенное наведение в меню",
   "mode": "full",
   "depth": "deep",
@@ -13,8 +13,8 @@ window.STATE =
   "skillDir": "C:/Users/Danil/.agents/skills/autopilot",
   "baseCommit": "57649ea",
   "startedAt": "2026-12-11T14:55:35-05:00",
-  "updatedAt": "2026-12-11T15:13:35-05:00",
-  "finishedAt": null,
+  "updatedAt": "2026-12-11T15:34:18-05:00",
+  "finishedAt": "2026-12-11T15:34:18-05:00",
   "stages": [
     {
       "id": "preflight",
@@ -48,22 +48,27 @@ window.STATE =
     },
     {
       "id": "build",
-      "status": "active",
-      "startedAt": "2026-12-11T15:05:42-05:00"
+      "status": "done",
+      "startedAt": "2026-12-11T15:05:42-05:00",
+      "finishedAt": "2026-12-11T15:16:59-05:00"
     },
     {
       "id": "review",
-      "status": "pending"
+      "status": "done",
+      "startedAt": "2026-12-11T15:16:59-05:00",
+      "finishedAt": "2026-12-11T15:25:09-05:00"
     },
     {
       "id": "final",
-      "status": "pending"
+      "status": "done",
+      "startedAt": "2026-12-11T15:25:09-05:00",
+      "finishedAt": "2026-12-11T15:34:18-05:00"
     }
   ],
   "requirements": {
     "total": 8,
-    "done": 3,
-    "inTicket": 4,
+    "done": 7,
+    "inTicket": 0,
     "inSpec": 0,
     "placeholder": 0,
     "deferred": 0,
@@ -121,13 +126,20 @@ window.STATE =
       ],
       "review": "нет",
       "model": "обычная",
-      "status": "pending",
+      "status": "done",
       "retries": 0,
-      "repairs": 0
+      "repairs": 0,
+      "startedAt": "2026-12-11T15:13:46-05:00",
+      "finishedAt": "2026-12-11T15:16:53-05:00",
+      "tests": {
+        "passed": 16,
+        "failed": 0
+      },
+      "commit": "0007481"
     }
   ],
   "tests": {
-    "passed": 16,
+    "passed": 67,
     "failed": 0
   },
   "debt": {
@@ -153,7 +165,11 @@ window.STATE =
     ]
   },
   "concerns": [],
-  "blind": null,
+  "blind": {
+    "checked": 6,
+    "matched": 6,
+    "mismatches": []
+  },
   "beats": [
     "2026-12-11T14:55:35-05:00",
     "2026-12-11T14:56:01-05:00",
@@ -173,9 +189,16 @@ window.STATE =
     "2026-12-11T15:09:11-05:00",
     "2026-12-11T15:12:50-05:00",
     "2026-12-11T15:13:34-05:00",
-    "2026-12-11T15:13:35-05:00"
+    "2026-12-11T15:13:35-05:00",
+    "2026-12-11T15:13:46-05:00",
+    "2026-12-11T15:16:53-05:00",
+    "2026-12-11T15:16:59-05:00",
+    "2026-12-11T15:25:09-05:00",
+    "2026-12-11T15:32:16-05:00",
+    "2026-12-11T15:34:17-05:00",
+    "2026-12-11T15:34:18-05:00"
   ],
-  "rev": 22,
+  "rev": 29,
   "waiting": null,
   "waits": [
     {
@@ -317,6 +340,58 @@ window.STATE =
       "g": "G3",
       "ok": true,
       "problems": 0
+    },
+    {
+      "t": "2026-12-11T15:13:46-05:00",
+      "k": "ticket",
+      "ids": [
+        "02"
+      ],
+      "act": "start"
+    },
+    {
+      "t": "2026-12-11T15:16:53-05:00",
+      "k": "ticket",
+      "ids": [
+        "02"
+      ],
+      "act": "done",
+      "tests": {
+        "passed": 16,
+        "failed": 0
+      }
+    },
+    {
+      "t": "2026-12-11T15:16:59-05:00",
+      "k": "stage",
+      "id": "review",
+      "act": "start"
+    },
+    {
+      "t": "2026-12-11T15:25:09-05:00",
+      "k": "stage",
+      "id": "final",
+      "act": "start"
+    },
+    {
+      "t": "2026-12-11T15:32:16-05:00",
+      "k": "gate",
+      "g": "G4",
+      "ok": true,
+      "checked": 6,
+      "matched": 6
+    },
+    {
+      "t": "2026-12-11T15:34:17-05:00",
+      "k": "tests",
+      "passed": 67,
+      "failed": 0
+    },
+    {
+      "t": "2026-12-11T15:34:18-05:00",
+      "k": "finish",
+      "result": "Плашка записи вдвое короче, наведение в меню мгновенное; выпуск 1.0.2 в main и на GitHub.",
+      "problems": 0
     }
   ],
   "reqList": [
@@ -344,22 +419,22 @@ window.STATE =
     {
       "id": "G01",
       "text": "«переустанавливай локальную версию»",
-      "status": "in-ticket"
+      "status": "done"
     },
     {
       "id": "G02",
       "text": "«сливай текущую ветку в мейн-ветку»",
-      "status": "in-ticket"
+      "status": "done"
     },
     {
       "id": "G03",
       "text": "«выпускай новый релиз»",
-      "status": "in-ticket"
+      "status": "done"
     },
     {
       "id": "G04",
       "text": "«выключай компьютер»",
-      "status": "in-ticket"
+      "status": "done"
     }
   ],
   "gates": {
@@ -380,7 +455,14 @@ window.STATE =
       "ok": true,
       "at": "2026-12-11T15:13:35-05:00",
       "problems": 0
+    },
+    "G4": {
+      "ok": true,
+      "at": "2026-12-11T15:32:16-05:00",
+      "checked": 6,
+      "matched": 6
     }
   },
-  "result": null
+  "result": "Плашка записи вдвое короче, наведение в меню мгновенное; выпуск 1.0.2 в main и на GitHub.",
+  "blindRounds": 1
 }

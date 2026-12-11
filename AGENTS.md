@@ -9,7 +9,7 @@
 
 - Установка модели и `onnxruntime.dll` в `dist\` (один раз): `powershell -ExecutionPolicy Bypass -File setup.ps1`
 - Сборка release, exe кладётся в `dist\`: `powershell -ExecutionPolicy Bypass -File build.ps1`
-- Полная проверка (64 теста): `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test`
+- Полная проверка (67 тестов): `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test`
 - Один тестовый файл (есть `cleanup config hotkey icons screens theme transcribe windows`): `cargo test --test hotkey`
 - Распознать wav (у exe нет консоли, вывод читается только так): `Start-Process -Wait -NoNewWindow -RedirectStandardOutput out.txt -FilePath .\dist\voice-bridge.exe -ArgumentList '--transcribe','файл.wav'`
 
