@@ -24,9 +24,10 @@
 
 Правила этого прогона:
 
-- Работа только в локальной ветке `fix/compact-overlay-instant-menu`; без push, без обращений к GitHub и без изменения удалённых репозиториев.
+- Работа только в локальной ветке `fix/compact-overlay-instant-menu`; после приёмки пользователь разрешил слить её в `main`, запушить `main`, выпустить тег и GitHub Release 1.0.2.
 - Индикатор записи уменьшается по ширине, высота и читаемость сохраняются; историю громкости можно укоротить.
 - Наведение в меню и подменю — без анимации и без таймера: подсветка появляется в том же сообщении мыши, что и движение.
+- Публикация — только после явного подтверждения пользователя: «Да: тег и GitHub Release». Никаких других внешних действий.
 
 ## Границы, решённые в спецификации
 
@@ -54,4 +55,6 @@
 - Один тестовый файл: `cargo test --test screens` · `cargo test --test theme` · `cargo test --test windows`
 - Картинки интерфейса: `cargo test --test screens` (PNG в `tests/screens/`, в git не коммитятся)
 - Сборка release в `dist\`: `powershell -ExecutionPolicy Bypass -File build.ps1`
+- Локальная установка: остановить запущенный `voice-bridge.exe`, собрать release, скопировать exe в `C:\Users\Danil\Documents\Claude\Voice Bridge\dist\`, не трогая `model\`, `onnxruntime.dll` и `settings.json`.
+- Релиз: версия 1.0.2, архив `voice-bridge-1.0.2.zip`, тег `v1.0.2`, GitHub Release; `main` пушится в `origin`.
 - Тесты `transcribe` требуют `dist\model` и `dist\onnxruntime.dll`; без них полный `cargo test` падает на них, это не регрессия UI-правки.

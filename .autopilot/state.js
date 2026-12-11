@@ -11,9 +11,9 @@ window.STATE =
   "memoryFile": "AGENTS.md",
   "memoryOwner": "autopilot",
   "skillDir": "C:/Users/Danil/.agents/skills/autopilot",
-  "baseCommit": null,
+  "baseCommit": "57649ea",
   "startedAt": "2026-12-11T14:55:35-05:00",
-  "updatedAt": "2026-12-11T15:05:20-05:00",
+  "updatedAt": "2026-12-11T15:12:50-05:00",
   "finishedAt": null,
   "stages": [
     {
@@ -42,12 +42,14 @@ window.STATE =
     },
     {
       "id": "plan",
-      "status": "active",
-      "startedAt": "2026-12-11T15:04:44-05:00"
+      "status": "done",
+      "startedAt": "2026-12-11T15:04:44-05:00",
+      "finishedAt": "2026-12-11T15:05:42-05:00"
     },
     {
       "id": "build",
-      "status": "pending"
+      "status": "active",
+      "startedAt": "2026-12-11T15:05:42-05:00"
     },
     {
       "id": "review",
@@ -59,13 +61,13 @@ window.STATE =
     }
   ],
   "requirements": {
-    "total": 4,
-    "done": 0,
-    "inTicket": 4,
-    "inSpec": 0,
+    "total": 8,
+    "done": 3,
+    "inTicket": 0,
+    "inSpec": 4,
     "placeholder": 0,
     "deferred": 0,
-    "dropped": 0
+    "dropped": 1
   },
   "tickets": [
     {
@@ -87,12 +89,22 @@ window.STATE =
       ],
       "review": "нет",
       "model": "обычная",
-      "status": "pending",
+      "status": "done",
       "retries": 0,
-      "repairs": 0
+      "repairs": 0,
+      "startedAt": "2026-12-11T15:05:43-05:00",
+      "finishedAt": "2026-12-11T15:12:50-05:00",
+      "tests": {
+        "passed": 16,
+        "failed": 0
+      },
+      "commit": "d808fd3"
     }
   ],
-  "tests": null,
+  "tests": {
+    "passed": 16,
+    "failed": 0
+  },
   "debt": {
     "placeholders": [],
     "assumptions": [
@@ -129,15 +141,25 @@ window.STATE =
     "2026-12-11T15:02:23-05:00",
     "2026-12-11T15:04:44-05:00",
     "2026-12-11T15:05:15-05:00",
-    "2026-12-11T15:05:20-05:00"
+    "2026-12-11T15:05:20-05:00",
+    "2026-12-11T15:05:36-05:00",
+    "2026-12-11T15:05:42-05:00",
+    "2026-12-11T15:05:43-05:00",
+    "2026-12-11T15:09:11-05:00",
+    "2026-12-11T15:12:50-05:00"
   ],
-  "rev": 15,
+  "rev": 20,
   "waiting": null,
   "waits": [
     {
       "kind": "briefing",
       "from": "2026-12-11T14:56:44-05:00",
       "to": "2026-12-11T14:56:53-05:00"
+    },
+    {
+      "kind": "action",
+      "from": "2026-12-11T15:09:11-05:00",
+      "to": "2026-12-11T15:12:50-05:00"
     }
   ],
   "log": [
@@ -219,28 +241,86 @@ window.STATE =
       "g": "G3",
       "ok": true,
       "problems": 0
+    },
+    {
+      "t": "2026-12-11T15:05:42-05:00",
+      "k": "stage",
+      "id": "build",
+      "act": "start"
+    },
+    {
+      "t": "2026-12-11T15:05:43-05:00",
+      "k": "ticket",
+      "ids": [
+        "01"
+      ],
+      "act": "start"
+    },
+    {
+      "t": "2026-12-11T15:09:11-05:00",
+      "k": "ask",
+      "kind": "action",
+      "note": "подтверждение: публикация релиза на GitHub, merge в main с push и выключение компьютера"
+    },
+    {
+      "t": "2026-12-11T15:12:50-05:00",
+      "k": "answered",
+      "kind": "action"
+    },
+    {
+      "t": "2026-12-11T15:12:50-05:00",
+      "k": "ticket",
+      "ids": [
+        "01"
+      ],
+      "act": "done",
+      "tests": {
+        "passed": 16,
+        "failed": 0
+      }
     }
   ],
   "reqList": [
     {
       "id": "R01",
       "text": "«Делай изменения в новой ветке»",
-      "status": "in-ticket"
+      "status": "done"
     },
     {
       "id": "R02",
       "text": "«всё локально. GitHub не трогай.»",
-      "status": "in-ticket"
+      "status": "dropped",
+      "why": "пользователь позже: «выпускай новый релиз», «Да: тег и GitHub Release» — публикация разрешена"
     },
     {
       "id": "R03",
       "text": "«Сейчас плашка записи, которая появляется при активации записи голоса, она слишком длинная, сделай её в 2 раза меньше.»",
-      "status": "in-ticket"
+      "status": "done"
     },
     {
       "id": "R04",
       "text": "«При наведении курсора мыши в меню и подменю есть какие-то микрозадержки. Сделай отзывчивость максимально быстрой.»",
-      "status": "in-ticket"
+      "status": "done"
+    },
+    {
+      "id": "G01",
+      "text": "«переустанавливай локальную версию»",
+      "status": "in-spec"
+    },
+    {
+      "id": "G02",
+      "text": "«сливай текущую ветку в мейн-ветку»",
+      "status": "in-spec"
+    },
+    {
+      "id": "G03",
+      "text": "«выпускай новый релиз»",
+      "status": "in-spec"
+    },
+    {
+      "id": "G04",
+      "text": "«выключай компьютер»",
+      "status": "in-spec"
     }
   ],
   "gates": {
@@ -248,7 +328,7 @@ window.STATE =
       "ok": true,
       "at": "2026-12-11T14:57:34-05:00",
       "open": 0,
-      "total": 4
+      "total": 8
     },
     "G2": {
       "ok": true,
