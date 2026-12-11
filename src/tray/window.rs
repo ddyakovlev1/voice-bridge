@@ -3,7 +3,6 @@
 
 use std::cell::RefCell;
 use std::ptr::{null, null_mut};
-use std::time::Instant;
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::*;
@@ -14,11 +13,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use super::TrayCommand;
 use super::menu::{Entry, Hover, Kind, Panel, margin, submenu_offset};
-use crate::theme;
 
 const CLASS: &str = "VoiceBridgeMenu";
-const TIMER: usize = 1;
-const FRAME_MS: u32 = 16;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Focus {
@@ -31,7 +27,6 @@ struct Level {
     /// Левый верхний угол меню на экране (без поля под тень).
     origin: (i32, i32),
     hover: Hover,
-    changed: Instant,
     window: HWND,
 }
 
@@ -59,10 +54,6 @@ fn with_session<R>(f: impl FnOnce(&mut Session) -> R) -> Option<R> {
     SESSION.with(|cell| cell.try_borrow_mut().ok()?.as_mut().map(f))
 }
 
-fn animate() -> bool {
-    theme::animations_enabled()
-}
-
 /// Какой пункт подменю подсветить сразу после открытия: под курсором, иначе первый
 /// доступный — как в системном меню, чтобы подменю не появлялось «пустым».
 fn initial_hover(panel: &Panel, origin: (i32, i32), pointer: (i32, i32)) -> Option<usize> {
@@ -77,11 +68,7 @@ impl Level {
         Level {
             panel,
             origin,
-            hover: Hover {
-                t: 1.0,
-                ..Hover::default()
-            },
-            changed: Instant::now(),
+            hover: Hover::default(),
             window,
         }
     }
@@ -95,28 +82,13 @@ impl Level {
         self.panel.hit(x - self.origin.0, y - self.origin.1)
     }
 
-    fn set_hover(&mut self, row: Option<usize>) {
+    /// Возвращает, сменился ли подсвеченный пункт.
+    fn set_hover(&mut self, row: Option<usize>) -> bool {
         if self.hover.current == row {
-            return;
-        }
-        self.hover.previous = self.hover.current;
-        self.hover.current = row;
-        self.hover.t = if animate() { 0.0 } else { 1.0 };
-        self.changed = Instant::now();
-    }
-
-    /// Двигает переход наведения. Возвращает, не закончился ли он.
-    fn advance(&mut self) -> bool {
-        if self.hover.t >= 1.0 {
             return false;
         }
-        let t = (self.changed.elapsed().as_millis() as f32 / theme::DURATION_HOVER as f32).min(1.0);
-        self.hover.t = theme::ease_out(t);
-        if t >= 1.0 {
-            self.hover.t = 1.0;
-            self.hover.previous = None;
-        }
-        self.hover.t < 1.0
+        self.hover.current = row;
+        true
     }
 
     fn present(&self) {
@@ -142,27 +114,32 @@ impl Session {
         }
     }
 
-    fn close_sub(&mut self) {
-        if self.sub.take().is_some() {
+    /// Возвращает, было ли что закрывать.
+    fn close_sub(&mut self) -> bool {
+        let closed = self.sub.take().is_some();
+        if closed {
             self.root.hover.open = None;
             // SAFETY: окно подменю живёт до конца сессии.
             unsafe { ShowWindow(self.sub_window, SW_HIDE) };
         }
         self.focus = Focus::Root;
+        closed
     }
 
-    fn open_sub(&mut self, index: usize, select_first: bool) {
+    /// Возвращает, открылось ли подменю этим вызовом.
+    fn open_sub(&mut self, index: usize, select_first: bool) -> bool {
         if matches!(&self.sub, Some((open, _)) if *open == index) {
             // подменю уже открыто наведением; щелчок делает его активным
             if select_first {
+                let mut changed = false;
                 if let Some((_, level)) = self.sub.as_mut() {
                     let hover = initial_hover(&level.panel, level.origin, cursor());
-                    level.set_hover(hover);
-                    level.hover.t = 1.0;
+                    changed = level.set_hover(hover);
                 }
                 self.focus = Focus::Sub;
+                return changed;
             }
-            return;
+            return false;
         }
         let dpi = self.root.panel.dpi;
         let entries = self.root.panel.entries[index].children.clone();
@@ -178,7 +155,6 @@ impl Session {
         let mut level = Level::new(panel, (x, y), self.sub_window);
         let hover = initial_hover(&level.panel, level.origin, cursor());
         level.set_hover(hover);
-        level.hover.t = 1.0;
         self.root.hover.open = Some(index);
         let m = margin(dpi);
         let canvas = level.panel.paint(level.hover);
@@ -198,6 +174,7 @@ impl Session {
         if select_first {
             self.focus = Focus::Sub;
         }
+        true
     }
 
     fn choose(&mut self, focus: Focus, row: usize) {
@@ -213,40 +190,48 @@ impl Session {
             return;
         }
         match entry.kind {
-            Kind::Submenu => self.open_sub(row, true),
+            Kind::Submenu => {
+                self.open_sub(row, true);
+            }
             Kind::Item => self.done = Some(entry.action),
             Kind::Separator => {}
         }
     }
 
-    fn on_pointer(&mut self, x: i32, y: i32) {
+    /// Возвращает, сменилась ли видимая подсветка: без этого `WM_MOUSEMOVE` не перерисовывает.
+    fn on_pointer(&mut self, x: i32, y: i32) -> bool {
         if self.pointer == (x, y) {
-            return;
+            return false;
         }
         self.pointer = (x, y);
         let in_sub = self.sub.as_ref().is_some_and(|(_, l)| l.contains(x, y));
         if in_sub {
             let row = self.sub.as_ref().and_then(|(_, l)| l.row_at(x, y));
-            if let Some((_, level)) = self.sub.as_mut() {
-                level.set_hover(row.filter(|&r| level.panel.entries[r].selectable()));
-            }
+            let changed = if let Some((_, level)) = self.sub.as_mut() {
+                level.set_hover(row.filter(|&r| level.panel.entries[r].selectable()))
+            } else {
+                false
+            };
             self.focus = Focus::Sub;
+            changed
         } else if self.root.contains(x, y) {
             let row = self
                 .root
                 .row_at(x, y)
                 .filter(|&r| self.root.panel.entries[r].selectable());
-            self.root.set_hover(row);
+            let changed = self.root.set_hover(row);
             self.focus = Focus::Root;
-            match row.map(|r| (r, self.root.panel.entries[r].kind.clone())) {
+            let nav = match row.map(|r| (r, self.root.panel.entries[r].kind.clone())) {
                 Some((r, Kind::Submenu)) => self.open_sub(r, false),
                 _ => self.close_sub(),
-            }
+            };
+            changed || nav
         } else {
-            self.root.set_hover(None);
+            let mut changed = self.root.set_hover(None);
             if let Some((_, level)) = self.sub.as_mut() {
-                level.set_hover(None);
+                changed |= level.set_hover(None);
             }
+            changed
         }
     }
 
@@ -309,7 +294,9 @@ impl Session {
                     self.choose(focus, row);
                 }
             }
-            VK_LEFT if self.focus == Focus::Sub => self.close_sub(),
+            VK_LEFT if self.focus == Focus::Sub => {
+                self.close_sub();
+            }
             _ => {}
         }
     }
@@ -324,13 +311,6 @@ impl Session {
                 .map(|e| e.kind.clone()),
         }
     }
-
-    /// Двигает переходы наведения. Возвращает, идёт ли ещё анимация.
-    fn advance(&mut self) -> bool {
-        let root = self.root.advance();
-        let sub = self.sub.as_mut().is_some_and(|(_, l)| l.advance());
-        root || sub
-    }
 }
 
 fn cursor() -> (i32, i32) {
@@ -338,11 +318,6 @@ fn cursor() -> (i32, i32) {
     // SAFETY: выходная структура своего размера.
     unsafe { GetCursorPos(&mut point) };
     (point.x, point.y)
-}
-
-fn schedule(window: HWND) {
-    // SAFETY: таймер своего окна.
-    unsafe { SetTimer(window, TIMER, FRAME_MS, None) };
 }
 
 unsafe extern "system" fn window_proc(
@@ -354,14 +329,11 @@ unsafe extern "system" fn window_proc(
     match message {
         WM_MOUSEMOVE => {
             let (x, y) = cursor();
-            if with_session(|s| {
-                s.on_pointer(x, y);
-                s.repaint();
-                s.root.hover.t < 1.0 || s.sub.as_ref().is_some_and(|(_, l)| l.hover.t < 1.0)
-            }) == Some(true)
-            {
-                schedule(window);
-            }
+            with_session(|s| {
+                if s.on_pointer(x, y) {
+                    s.repaint();
+                }
+            });
             0
         }
         WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN => {
@@ -397,26 +369,10 @@ unsafe extern "system" fn window_proc(
             0
         }
         WM_KEYDOWN => {
-            if with_session(|s| {
+            with_session(|s| {
                 s.on_key(wparam as u16);
                 s.repaint();
-                s.root.hover.t < 1.0 || s.sub.as_ref().is_some_and(|(_, l)| l.hover.t < 1.0)
-            }) == Some(true)
-            {
-                schedule(window);
-            }
-            0
-        }
-        WM_TIMER if wparam == TIMER => {
-            let busy = with_session(|s| {
-                let busy = s.advance();
-                s.repaint();
-                busy
             });
-            if busy != Some(true) {
-                // SAFETY: таймер своего окна.
-                unsafe { KillTimer(window, TIMER) };
-            }
             0
         }
         WM_ACTIVATE if (wparam & 0xFFFF) as u32 == WA_INACTIVE => {
@@ -606,5 +562,16 @@ mod tests {
         let (top, height) = sub.row(1);
         let pointer = (origin.0 + 40, origin.1 + top + height / 2);
         assert_eq!(initial_hover(&sub, origin, pointer), Some(1));
+    }
+
+    /// Наведение сообщает, сменился ли пункт: повтор того же пункта не перерисовывает меню.
+    #[test]
+    fn set_hover_reports_only_real_changes() {
+        let panel = Panel::new(entries(&state()), 96, i32::MAX);
+        let mut level = Level::new(panel, (0, 0), std::ptr::null_mut());
+        assert!(level.set_hover(Some(0)));
+        assert!(!level.set_hover(Some(0)));
+        assert!(level.set_hover(Some(1)));
+        assert_eq!(level.hover.current, Some(1));
     }
 }

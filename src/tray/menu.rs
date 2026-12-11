@@ -136,12 +136,10 @@ pub fn margin(dpi: i32) -> i32 {
     scale(theme::SPACE_6, dpi)
 }
 
-/// Как наведение переходит с пункта на пункт: `t` идёт от 0 до 1 за `duration-hover`.
+/// Какой пункт подсвечен и чьё подменю открыто: подсветка ставится сразу, без перехода.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Hover {
     pub current: Option<usize>,
-    pub previous: Option<usize>,
-    pub t: f32,
     /// Пункт, чьё подменю открыто: подсвечен постоянно.
     pub open: Option<usize>,
 }
@@ -263,23 +261,9 @@ impl Panel {
                 canvas.fill_round_rect(line, 0.0, theme::LINE);
                 continue;
             }
-            // наведение: новый пункт проявляется, прежний гаснет
-            let mut strength = 0.0f32;
-            if hover.open == Some(i) {
-                strength = 1.0;
-            }
-            if hover.current == Some(i) {
-                strength = strength.max(hover.t);
-            }
-            if hover.previous == Some(i) && hover.current != Some(i) {
-                strength = strength.max(1.0 - hover.t);
-            }
-            if strength > 0.0 {
-                canvas.fill_round_rect(
-                    row,
-                    s(theme::RADIUS_SM) as f32,
-                    theme::SURFACE_2.faded(strength),
-                );
+            // наведение: подсвечен и пункт под курсором, и пункт с открытым подменю
+            if hover.current == Some(i) || hover.open == Some(i) {
+                canvas.fill_round_rect(row, s(theme::RADIUS_SM) as f32, theme::SURFACE_2);
             }
 
             let mark_x = row.x + s(theme::SPACE_2) as f32;
@@ -355,11 +339,8 @@ pub fn preview(
     dpi: i32,
 ) -> Canvas {
     let root = Panel::new(entries(state), dpi, i32::MAX);
-    let m = margin(dpi);
     let hover = Hover {
         current: hover_row,
-        previous: None,
-        t: 1.0,
         open,
     };
     let root_canvas = root.paint(hover);
@@ -370,8 +351,6 @@ pub fn preview(
         // живое подменю открывается с наведением на первом пункте
         let hover = Hover {
             current: sub.entries.iter().position(Entry::selectable),
-            previous: None,
-            t: 1.0,
             open: None,
         };
         sub_canvas = Some((sub.paint(hover), dx, dy));
@@ -386,6 +365,5 @@ pub fn preview(
     if let Some((sub, dx, dy)) = sub_canvas {
         canvas.draw_canvas(&sub, dx, dy);
     }
-    let _ = m;
     canvas
 }

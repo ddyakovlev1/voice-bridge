@@ -233,12 +233,20 @@ type Case = (
 fn pill_sizes_follow_content_and_scale() {
     let l = levels();
     let rec = OverlayState::Recording { level: 0.4 };
+    // 8 столбиков по 3 px с зазором 3: 20 (значок) + 10 (зазор) + 45 (полоса) + 2×16 (поля)
+    assert_eq!(overlay::pill_size(&frame(&rec, &l, &[], 96)), (107, 44));
+    assert_eq!(overlay::pill_size(&frame(&rec, &l, &[], 144)), (160, 66));
+    assert_eq!(overlay::pill_size(&frame(&rec, &l, &[], 192)), (214, 88));
+
     let a = overlay::render(&frame(&rec, &l, &[], 96));
     let m = overlay::margin(96) as usize;
-    assert_eq!(a.height, 44 + 2 * m);
-    assert!(a.width >= 220 + 2 * m);
+    assert_eq!((a.width, a.height), (107 + 2 * m, 44 + 2 * m));
     let b = overlay::render(&frame(&rec, &l, &[], 192));
     assert_eq!(b.height, 88 + 2 * overlay::margin(192) as usize);
+
+    // короткое сообщение не сузилось вместе с записью
+    let short = OverlayState::Message("Скопировано".into());
+    assert!(overlay::pill_size(&frame(&short, &l, &[], 96)).0 >= 220);
 
     // пилюля тёмная surface, тень вокруг мягкая и не закрывает окно
     let middle = a.height / 2;

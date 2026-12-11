@@ -4,8 +4,8 @@ use super::OverlayState;
 use crate::icons::{self, Icon};
 use crate::theme::{self, Canvas, Color, Rect, TextStyle, measure_text};
 
-/// Столбиков громкости в записи.
-pub const BARS: usize = 28;
+/// Столбиков громкости в записи: короткая история «сейчас», а не всей записи.
+pub const BARS: usize = 8;
 const BAR_WIDTH: i32 = 3;
 const BAR_GAP: i32 = 3;
 const BAR_MAX_HEIGHT: i32 = 24;
@@ -93,9 +93,13 @@ pub fn pill_size(frame: &Frame) -> (i32, i32) {
             icon + gap + width
         }
     };
-    let width = (content + 2 * pad)
-        .max(s(theme::PILL_MIN_WIDTH))
-        .min(frame.max_width);
+    let content = content + 2 * pad;
+    // запись — компактная, по содержимому; сообщения и захват держат общий минимум
+    let width = if matches!(frame.state, OverlayState::Recording { .. }) {
+        content.min(frame.max_width)
+    } else {
+        content.max(s(theme::PILL_MIN_WIDTH)).min(frame.max_width)
+    };
     (width, height)
 }
 
