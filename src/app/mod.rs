@@ -1,0 +1,503 @@
+//! Оркестровка: окно приложения, значок, полоска, запись и нить распознавания.
+
+mod worker;
+
+use std::cell::{Cell, RefCell};
+use std::env;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::ptr::{null, null_mut};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use windows_sys::Win32::Foundation::{
+    ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, WPARAM,
+};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Threading::CreateMutexW;
+use windows_sys::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+use crate::audio::{self, Recorder};
+use crate::autostart;
+use crate::config::Settings;
+use crate::hook::{Hook, HookEvent};
+use crate::hotkey::CaptureOutcome;
+use crate::overlay::{Overlay, OverlayState};
+use crate::tray::{self, MenuState, Tray, TrayCommand, WM_TRAY};
+use worker::{Job, Report, Worker};
+
+const TITLE: &str = "Voice Bridge";
+const CLASS: &str = "VoiceBridgeApp";
+const MUTEX: &str = "VoiceBridge.SingleInstance";
+
+/// В очереди приложения появилось событие от хука или нити распознавания.
+const WM_EVENT: u32 = WM_APP + 2;
+
+const TIMER_LEVEL: usize = 1;
+const TIMER_MESSAGE: usize = 2;
+const TIMER_LIMIT: usize = 3;
+
+const LEVEL_PERIOD: u32 = 50;
+const MESSAGE_TIME: u32 = 3000;
+const SHORT_MESSAGE_TIME: u32 = 1800;
+/// Запись короче этого не распознаётся.
+const MIN_RECORDING: Duration = Duration::from_millis(300);
+
+enum Event {
+    Hook(HookEvent),
+    Worker(Report),
+}
+
+struct Recording {
+    recorder: Recorder,
+    started: Instant,
+}
+
+struct App {
+    window: HWND,
+    settings: Settings,
+    settings_path: PathBuf,
+    tray: Tray,
+    overlay: Overlay,
+    hook: Hook,
+    jobs: Sender<Job>,
+    events: Receiver<Event>,
+    model_ready: Arc<AtomicBool>,
+    recording: Option<Recording>,
+    /// Записи, отданные на распознавание и ещё не обработанные.
+    pending: usize,
+    capturing: bool,
+    message: Option<String>,
+}
+
+thread_local! {
+    static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+}
+
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain([0]).collect()
+}
+
+fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
+    APP.with(|cell| cell.try_borrow_mut().ok()?.as_mut().map(f))
+}
+
+impl App {
+    fn timer(&self, id: usize, milliseconds: u32) {
+        // SAFETY: таймер своего окна без процедуры.
+        unsafe { SetTimer(self.window, id, milliseconds, None) };
+    }
+
+    fn kill_timer(&self, id: usize) {
+        // SAFETY: отсутствующий таймер — не ошибка.
+        unsafe { KillTimer(self.window, id) };
+    }
+
+    fn say(&mut self, text: impl Into<String>, milliseconds: u32) {
+        self.message = Some(text.into());
+        self.timer(TIMER_MESSAGE, milliseconds);
+        self.refresh();
+    }
+
+    /// Полоска показывает самое важное из происходящего.
+    fn refresh(&self) {
+        let state = if self.capturing {
+            OverlayState::Capture
+        } else if let Some(message) = &self.message {
+            OverlayState::Message(message.clone())
+        } else if let Some(recording) = &self.recording {
+            OverlayState::Recording {
+                level: recording.recorder.level(),
+            }
+        } else if self.pending == 0 {
+            OverlayState::Hidden
+        } else if self.model_ready.load(Ordering::Relaxed) {
+            OverlayState::Processing
+        } else {
+            OverlayState::Loading
+        };
+        self.overlay.show(state);
+    }
+
+    fn start_recording(&mut self) {
+        if self.recording.is_some() {
+            return;
+        }
+        self.message = None;
+        // модель, если выгружена, грузится, пока пользователь говорит
+        let _ = self.jobs.send(Job::Load);
+        match Recorder::start(self.settings.microphone.as_deref()) {
+            Ok(recorder) => {
+                let fell_back = recorder.fell_back();
+                self.recording = Some(Recording {
+                    recorder,
+                    started: Instant::now(),
+                });
+                self.timer(TIMER_LEVEL, LEVEL_PERIOD);
+                self.timer(TIMER_LIMIT, audio::MAX_SECONDS as u32 * 1000);
+                if fell_back {
+                    self.say(
+                        "Выбранный микрофон отключён — пишу с системного",
+                        SHORT_MESSAGE_TIME,
+                    );
+                } else {
+                    self.refresh();
+                }
+            }
+            Err(error) => {
+                self.hook.reset();
+                self.say(error.to_string(), MESSAGE_TIME);
+            }
+        }
+    }
+
+    fn end_recording(&mut self) -> Option<Recording> {
+        self.kill_timer(TIMER_LEVEL);
+        self.kill_timer(TIMER_LIMIT);
+        self.recording.take()
+    }
+
+    fn stop_recording(&mut self) {
+        let Some(recording) = self.end_recording() else {
+            return;
+        };
+        let long_enough = recording.started.elapsed() >= MIN_RECORDING;
+        let samples = recording.recorder.finish();
+        if long_enough && audio::has_sound(&samples) {
+            let job = Job::Transcribe {
+                samples,
+                hotkey: self.settings.hotkey.0.clone(),
+            };
+            if self.jobs.send(job).is_ok() {
+                self.pending += 1;
+            }
+        }
+        self.refresh();
+    }
+
+    fn cancel_recording(&mut self) {
+        // удаление записи закрывает микрофон
+        if self.end_recording().is_some() {
+            self.message = None;
+            self.refresh();
+        }
+    }
+
+    fn on_hook(&mut self, event: HookEvent) {
+        match event {
+            HookEvent::Start => self.start_recording(),
+            HookEvent::Stop => self.stop_recording(),
+            HookEvent::Cancel => self.cancel_recording(),
+            HookEvent::Captured(outcome) => {
+                self.capturing = false;
+                match outcome {
+                    CaptureOutcome::Assigned(hotkey) => {
+                        let name = hotkey.to_string();
+                        self.settings.hotkey = hotkey.clone();
+                        self.hook.set_hotkey(hotkey);
+                        self.say(format!("Горячая клавиша: {name}"), MESSAGE_TIME);
+                        self.save();
+                    }
+                    CaptureOutcome::Cancelled => self.refresh(),
+                }
+            }
+        }
+    }
+
+    fn on_report(&mut self, report: Report) {
+        match report {
+            Report::Loaded => {
+                self.tray.set_error(false);
+                self.refresh();
+            }
+            Report::LoadFailed(error) => {
+                self.tray.set_error(true);
+                self.tray.notify(TITLE, &error);
+            }
+            Report::Done(message) => {
+                self.pending = self.pending.saturating_sub(1);
+                match message {
+                    Some(message) => self.say(message, MESSAGE_TIME),
+                    None => self.refresh(),
+                }
+            }
+        }
+    }
+
+    fn on_timer(&mut self, id: usize) {
+        match id {
+            TIMER_LEVEL => self.refresh(),
+            TIMER_MESSAGE => {
+                self.kill_timer(TIMER_MESSAGE);
+                self.message = None;
+                self.refresh();
+            }
+            TIMER_LIMIT => {
+                self.hook.reset();
+                self.stop_recording();
+            }
+            _ => {}
+        }
+    }
+
+    fn save(&mut self) {
+        if let Err(error) = self.settings.save(&self.settings_path) {
+            self.say(format!("Настройки не сохранены: {error}"), MESSAGE_TIME);
+        }
+    }
+
+    fn on_command(&mut self, command: TrayCommand) {
+        match command {
+            TrayCommand::ChangeHotkey => {
+                self.cancel_recording();
+                self.capturing = true;
+                self.hook.start_capture();
+                self.refresh();
+            }
+            TrayCommand::ToggleAutostart => {
+                if let Err(error) = autostart::set(!autostart::is_enabled()) {
+                    self.say(format!("Автозапуск не изменён: {error}"), MESSAGE_TIME);
+                }
+            }
+            TrayCommand::SetMemoryMode(mode) => {
+                self.settings.memory_mode = mode;
+                let _ = self.jobs.send(Job::SetMemoryMode(mode));
+                self.save();
+            }
+            TrayCommand::SetMicrophone(microphone) => {
+                self.settings.microphone = microphone;
+                self.save();
+            }
+            TrayCommand::Exit => {
+                self.cancel_recording();
+                // SAFETY: своё окно.
+                unsafe { PostMessageW(self.window, WM_CLOSE, 0, 0) };
+            }
+        }
+    }
+}
+
+/// Меню открывается вне заимствования: пока оно открыто, окно получает сообщения.
+fn open_menu(window: HWND) {
+    thread_local! {
+        static OPEN: Cell<bool> = const { Cell::new(false) };
+    }
+    if OPEN.replace(true) {
+        return;
+    }
+    let state = with_app(|app| MenuState {
+        hotkey: app.settings.hotkey.to_string(),
+        autostart: autostart::is_enabled(),
+        memory_mode: app.settings.memory_mode,
+        microphone: app.settings.microphone.clone(),
+        devices: Vec::new(),
+    });
+    if let Some(mut state) = state {
+        // список обновляется при каждом открытии
+        state.devices = audio::list_devices();
+        if let Some(command) = tray::show_menu(window, &state) {
+            with_app(|app| app.on_command(command));
+        }
+    }
+    OPEN.set(false);
+}
+
+unsafe extern "system" fn window_proc(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    thread_local! {
+        static TASKBAR_CREATED: u32 =
+            // SAFETY: строка с нулём на конце.
+            unsafe { RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()) };
+    }
+    match message {
+        WM_TRAY => {
+            if matches!(lparam as u32, WM_LBUTTONUP | WM_RBUTTONUP) {
+                open_menu(window);
+            }
+        }
+        WM_EVENT => {
+            with_app(|app| {
+                while let Ok(event) = app.events.try_recv() {
+                    match event {
+                        Event::Hook(event) => app.on_hook(event),
+                        Event::Worker(report) => app.on_report(report),
+                    }
+                }
+            });
+        }
+        WM_TIMER => {
+            with_app(|app| app.on_timer(wparam));
+        }
+        WM_CLOSE => {
+            // SAFETY: своё окно.
+            unsafe { DestroyWindow(window) };
+        }
+        WM_DESTROY => {
+            with_app(|app| {
+                drop(app.end_recording());
+                app.tray.remove();
+            });
+            // SAFETY: без указателей.
+            unsafe { PostQuitMessage(0) };
+        }
+        _ if message == TASKBAR_CREATED.with(|&m| m) => {
+            with_app(|app| app.tray.add());
+        }
+        // SAFETY: остальное обрабатывает система.
+        _ => return unsafe { DefWindowProcW(window, message, wparam, lparam) },
+    }
+    0
+}
+
+fn create_window() -> Option<HWND> {
+    let class = wide(CLASS);
+    let title = wide(TITLE);
+    // SAFETY: строки с нулём; процедура окна подходит по сигнатуре.
+    unsafe {
+        let instance = GetModuleHandleW(null());
+        let mut wc: WNDCLASSW = std::mem::zeroed();
+        wc.lpfnWndProc = Some(window_proc);
+        wc.hInstance = instance;
+        wc.lpszClassName = class.as_ptr();
+        RegisterClassW(&wc);
+        // скрытое, но верхнего уровня: иначе не придёт TaskbarCreated
+        let window = CreateWindowExW(
+            WS_EX_TOOLWINDOW,
+            class.as_ptr(),
+            title.as_ptr(),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            null_mut(),
+            null_mut(),
+            instance,
+            null(),
+        );
+        (!window.is_null()).then_some(window)
+    }
+}
+
+/// Без окна и значка сообщить об ошибке больше нечем.
+fn fatal(text: &str) -> ExitCode {
+    let (text, title) = (wide(text), wide(TITLE));
+    // SAFETY: строки с нулём на конце.
+    unsafe { MessageBoxW(null_mut(), text.as_ptr(), title.as_ptr(), MB_ICONERROR) };
+    ExitCode::FAILURE
+}
+
+/// Работает, пока пользователь не выберет «Выход».
+pub fn run() -> ExitCode {
+    let mutex_name = wide(MUTEX);
+    // SAFETY: имя с нулём на конце; дескриптор мьютекса живёт до конца процесса.
+    unsafe {
+        let mutex = CreateMutexW(null(), 0, mutex_name.as_ptr());
+        if mutex.is_null() || GetLastError() == ERROR_ALREADY_EXISTS {
+            return ExitCode::SUCCESS;
+        }
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+    // все пути — от exe, не от текущего каталога
+    let Some(home) = env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(PathBuf::from))
+    else {
+        return fatal("Не определена папка программы");
+    };
+    let settings_path = home.join("settings.json");
+    let first_run = !settings_path.exists();
+    let settings = Settings::load(&settings_path);
+
+    let Some(window) = create_window() else {
+        return fatal("Не создаётся окно программы");
+    };
+    let overlay = match Overlay::new() {
+        Ok(overlay) => overlay,
+        Err(error) => return fatal(&format!("Не создаётся индикатор: {error}")),
+    };
+
+    let (sender, events) = mpsc::channel();
+    let target = window as usize;
+    let notify = move || {
+        // SAFETY: сообщение без указателей; после закрытия окна просто не дойдёт.
+        unsafe { PostMessageW(target as HWND, WM_EVENT, 0, 0) };
+    };
+
+    let from_hook = sender.clone();
+    let hook = Hook::install(settings.hotkey.clone(), move |event| {
+        if from_hook.send(Event::Hook(event)).is_ok() {
+            notify();
+        }
+    });
+    let hook = match hook {
+        Ok(hook) => hook,
+        Err(error) => return fatal(&format!("Не устанавливается перехват клавиш: {error}")),
+    };
+
+    let model_ready = Arc::new(AtomicBool::new(false));
+    let (jobs, inbox) = mpsc::channel();
+    let worker = Worker {
+        home,
+        mode: settings.memory_mode,
+        ready: model_ready.clone(),
+    };
+    thread::spawn(move || {
+        worker.run(inbox, move |report| {
+            if sender.send(Event::Worker(report)).is_ok() {
+                notify();
+            }
+        });
+    });
+    // сразу при запуске: заодно видно, всё ли установлено
+    let _ = jobs.send(Job::Load);
+
+    let mut app = App {
+        window,
+        tray: Tray::new(window),
+        settings,
+        settings_path,
+        overlay,
+        hook,
+        jobs,
+        events,
+        model_ready,
+        recording: None,
+        pending: 0,
+        capturing: false,
+        message: None,
+    };
+    if first_run {
+        app.tray.notify(
+            TITLE,
+            &format!("Зажмите «{}» и говорите", app.settings.hotkey),
+        );
+        app.save();
+    }
+    if let Err(error) = autostart::refresh() {
+        app.tray
+            .notify(TITLE, &format!("Путь автозапуска не обновлён: {error}"));
+    }
+    APP.set(Some(app));
+    // события, пришедшие до того, как приложение собрано
+    notify();
+
+    // SAFETY: обычный цикл сообщений.
+    unsafe {
+        let mut message: MSG = std::mem::zeroed();
+        while GetMessageW(&mut message, null_mut(), 0, 0) > 0 {
+            DispatchMessageW(&message);
+        }
+    }
+    ExitCode::SUCCESS
+}

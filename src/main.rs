@@ -5,9 +5,9 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::process::ExitCode;
 
-use voice_bridge::{asr, cleanup};
+use voice_bridge::{app, asr, cleanup};
 
-const USAGE: &str = "Использование: voice-bridge.exe --transcribe <файл.wav>";
+const USAGE: &str = "Использование: voice-bridge.exe [--transcribe <файл.wav>]";
 
 /// У программы без консоли вывод пропадает, пока она не подключится к консоли
 /// запустившего. Перенаправленный вывод при этом остаётся перенаправленным.
@@ -38,8 +38,11 @@ fn print(mut to: impl std::io::Write, line: &str) {
 }
 
 fn main() -> ExitCode {
-    attach_console();
     let args: Vec<OsString> = env::args_os().skip(1).collect();
+    if args.is_empty() {
+        return app::run();
+    }
+    attach_console();
     let [command, wav] = args.as_slice() else {
         print(std::io::stderr(), USAGE);
         return ExitCode::from(2);

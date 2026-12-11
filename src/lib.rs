@@ -1,3 +1,11 @@
+pub mod app;
 pub mod asr;
+pub mod audio;
+pub mod autostart;
 pub mod cleanup;
 pub mod config;
+pub mod hook;
+pub mod hotkey;
+pub mod inject;
+pub mod overlay;
+pub mod tray;

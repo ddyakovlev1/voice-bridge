@@ -1,0 +1,346 @@
+//! Низкоуровневые хуки клавиатуры и мыши в своей нити.
+//!
+//! В процедуре хука только лёгкая работа: система снимает хук, который тормозит ввод.
+
+use std::cell::RefCell;
+use std::io;
+use std::ptr::{null, null_mut};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use windows_sys::Win32::Foundation::{LPARAM, LRESULT, POINT, WPARAM};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+use crate::hotkey::{
+    Action, Capture, CaptureOutcome, Hotkey, Input, InputEvent, MouseButton, Recognizer,
+};
+use crate::inject;
+
+/// Фальшивый левый Ctrl, который Windows шлёт перед AltGr.
+const ALTGR_FAKE_SCAN: u32 = 0x21D;
+
+#[derive(Debug, Clone)]
+pub enum HookEvent {
+    Start,
+    Stop,
+    Cancel,
+    Captured(CaptureOutcome),
+}
+
+enum Command {
+    SetHotkey(Hotkey),
+    StartCapture,
+    Reset,
+}
+
+type Sink = Box<dyn Fn(HookEvent) + Send>;
+
+struct State {
+    recognizer: Recognizer,
+    capture: Option<Capture>,
+    sink: Sink,
+    epoch: Instant,
+    /// Где нажали кнопку мыши: от этой точки считается перетаскивание.
+    origin: (i32, i32),
+    timer: usize,
+    armed: Option<Duration>,
+}
+
+thread_local! {
+    static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
+}
+
+/// Ручка к нити хуков. Хуки живут, пока жив процесс.
+pub struct Hook {
+    commands: Sender<Command>,
+    thread_id: u32,
+}
+
+impl Hook {
+    /// `sink` вызывается в нити хука и должен возвращаться сразу.
+    pub fn install(hotkey: Hotkey, sink: impl Fn(HookEvent) + Send + 'static) -> io::Result<Hook> {
+        let (commands, inbox) = mpsc::channel();
+        let (ready, installed) = mpsc::channel();
+        thread::spawn(move || run(hotkey, Box::new(sink), inbox, ready));
+        let thread_id = installed
+            .recv()
+            .map_err(|_| io::Error::other("нить хуков не запустилась"))??;
+        Ok(Hook {
+            commands,
+            thread_id,
+        })
+    }
+
+    pub fn set_hotkey(&self, hotkey: Hotkey) {
+        self.send(Command::SetHotkey(hotkey));
+    }
+
+    pub fn start_capture(&self) {
+        self.send(Command::StartCapture);
+    }
+
+    /// Приложение само закончило запись.
+    pub fn reset(&self) {
+        self.send(Command::Reset);
+    }
+
+    fn send(&self, command: Command) {
+        if self.commands.send(command).is_ok() {
+            // SAFETY: сообщение без указателей, только будит нить.
+            unsafe { PostThreadMessageW(self.thread_id, WM_APP, 0, 0) };
+        }
+    }
+}
+
+fn run(hotkey: Hotkey, sink: Sink, inbox: Receiver<Command>, ready: Sender<io::Result<u32>>) {
+    STATE.set(Some(State {
+        recognizer: Recognizer::new(hotkey),
+        capture: None,
+        sink,
+        epoch: Instant::now(),
+        origin: (0, 0),
+        timer: 0,
+        armed: None,
+    }));
+    // SAFETY: обычный цикл сообщений; процедуры хуков подходят по сигнатуре.
+    unsafe {
+        let mut message: MSG = std::mem::zeroed();
+        // создаёт очередь сообщений нити до того, как в неё начнут слать
+        PeekMessageW(&mut message, null_mut(), 0, 0, PM_NOREMOVE);
+        let module = GetModuleHandleW(null());
+        let keyboard = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), module, 0);
+        let mouse = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), module, 0);
+        if keyboard.is_null() || mouse.is_null() {
+            let _ = ready.send(Err(io::Error::last_os_error()));
+            return;
+        }
+        let _ = ready.send(Ok(GetCurrentThreadId()));
+        while GetMessageW(&mut message, null_mut(), 0, 0) > 0 {
+            match message.message {
+                WM_TIMER => on_timer(),
+                WM_APP => {
+                    for command in inbox.try_iter() {
+                        on_command(command);
+                    }
+                }
+                _ => {
+                    DispatchMessageW(&message);
+                }
+            }
+        }
+        UnhookWindowsHookEx(keyboard);
+        UnhookWindowsHookEx(mouse);
+    }
+}
+
+fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
+    STATE.with(|cell| cell.try_borrow_mut().ok()?.as_mut().map(f))
+}
+
+fn on_command(command: Command) {
+    with_state(|state| {
+        match command {
+            Command::SetHotkey(hotkey) => state.recognizer = Recognizer::new(hotkey),
+            Command::StartCapture => {
+                state.recognizer.reset();
+                state.capture = Some(Capture::new(state.epoch.elapsed()));
+            }
+            Command::Reset => state.recognizer.reset(),
+        }
+        state.arm();
+    });
+}
+
+fn on_timer() {
+    let actions = with_state(|state| {
+        state.armed = None;
+        let at = state.epoch.elapsed();
+        let mut actions = Vec::new();
+        if let Some(capture) = &mut state.capture {
+            if let Some(outcome) = capture.on_tick(at) {
+                (state.sink)(HookEvent::Captured(outcome));
+            }
+            if capture.is_finished() {
+                state.capture = None;
+            }
+        } else {
+            actions = state.recognizer.on_tick(at).actions;
+        }
+        state.arm();
+        actions
+    });
+    perform(actions.unwrap_or_default());
+}
+
+impl State {
+    /// Таймер заведён, только пока распознаватель или захват чего-то ждут.
+    fn arm(&mut self) {
+        let deadline = match &self.capture {
+            Some(capture) => capture.deadline(),
+            None => self.recognizer.deadline(),
+        };
+        if deadline == self.armed {
+            return;
+        }
+        // SAFETY: таймер нити без окна и без процедуры.
+        unsafe {
+            if self.timer != 0 {
+                KillTimer(null_mut(), self.timer);
+                self.timer = 0;
+            }
+            if let Some(deadline) = deadline {
+                let wait = deadline.saturating_sub(self.epoch.elapsed());
+                self.timer = SetTimer(null_mut(), 0, wait.as_millis() as u32 + 1, None);
+            }
+        }
+        self.armed = deadline;
+    }
+
+    /// Возвращает, скрыть ли событие от приложения, и что сделать.
+    fn input(&mut self, input: Input, down: bool) -> (bool, Vec<Action>) {
+        let at = self.epoch.elapsed();
+        let event = InputEvent { input, down, at };
+        let mut actions = Vec::new();
+        let swallow = if let Some(capture) = &mut self.capture {
+            let verdict = capture.on_input(event);
+            if let Some(outcome) = verdict.outcome {
+                (self.sink)(HookEvent::Captured(outcome));
+            }
+            if capture.is_finished() {
+                self.capture = None;
+            }
+            verdict.swallow
+        } else {
+            if down {
+                // отпускание могло потеряться: окно администратора, блокировка экрана
+                for held in self.recognizer.visible_held() {
+                    if held != input && !inject::is_down(held) {
+                        actions.extend(self.recognizer.forget(held).actions);
+                    }
+                }
+            }
+            let verdict = self.recognizer.on_input(event);
+            actions.extend(verdict.actions);
+            verdict.swallow
+        };
+        self.arm();
+        (swallow, actions)
+    }
+}
+
+/// Выполняется вне заимствования состояния: `SendInput` может снова позвать хук.
+fn perform(actions: Vec<Action>) {
+    for action in actions {
+        let event = match action {
+            Action::Start => HookEvent::Start,
+            Action::Stop => HookEvent::Stop,
+            Action::Cancel => HookEvent::Cancel,
+            Action::Replay(input) => {
+                inject::replay(input);
+                continue;
+            }
+            Action::Press(input) => {
+                inject::press(input);
+                continue;
+            }
+            Action::Mask => {
+                inject::mask();
+                continue;
+            }
+        };
+        with_state(|state| (state.sink)(event));
+    }
+}
+
+fn handle(input: Input, down: bool) -> bool {
+    let Some((swallow, actions)) = with_state(|state| state.input(input, down)) else {
+        return false;
+    };
+    perform(actions);
+    swallow
+}
+
+unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code == HC_ACTION as i32 {
+        // SAFETY: для WH_KEYBOARD_LL lparam указывает на KBDLLHOOKSTRUCT.
+        let info = unsafe { &*(lparam as *const KBDLLHOOKSTRUCT) };
+        let fake = info.vkCode == 0xA2 && info.scanCode == ALTGR_FAKE_SCAN;
+        if info.dwExtraInfo != inject::OWN_INPUT && !fake {
+            let down = matches!(wparam as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
+            if handle(Input::Key(info.vkCode as u16), down) {
+                return 1;
+            }
+        }
+    }
+    // SAFETY: передаём событие дальше без изменений.
+    unsafe { CallNextHookEx(null_mut(), code, wparam, lparam) }
+}
+
+fn on_move(point: POINT) {
+    let moved = with_state(|state| {
+        if state.capture.is_some() || !state.recognizer.watches_movement() {
+            return None;
+        }
+        let at = state.epoch.elapsed();
+        let (x, y) = state.origin;
+        let actions = state
+            .recognizer
+            .on_move(point.x - x, point.y - y, at)
+            .actions;
+        state.arm();
+        Some((actions, state.origin))
+    });
+    if let Some((actions, origin)) = moved.flatten() {
+        for action in actions {
+            if let Action::Press(input) = action {
+                inject::press_at(input, origin, (point.x, point.y));
+            }
+        }
+    }
+}
+
+unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code == HC_ACTION as i32 {
+        // SAFETY: для WH_MOUSE_LL lparam указывает на MSLLHOOKSTRUCT.
+        let info = unsafe { &*(lparam as *const MSLLHOOKSTRUCT) };
+        if info.dwExtraInfo != inject::OWN_INPUT {
+            let high = (info.mouseData >> 16) as u16;
+            let side = if high == 1 {
+                MouseButton::X1
+            } else {
+                MouseButton::X2
+            };
+            let button = |b, down| Some((Input::Mouse(b), down));
+            let event = match wparam as u32 {
+                WM_LBUTTONDOWN => button(MouseButton::Left, true),
+                WM_LBUTTONUP => button(MouseButton::Left, false),
+                WM_RBUTTONDOWN => button(MouseButton::Right, true),
+                WM_RBUTTONUP => button(MouseButton::Right, false),
+                WM_MBUTTONDOWN => button(MouseButton::Middle, true),
+                WM_MBUTTONUP => button(MouseButton::Middle, false),
+                WM_XBUTTONDOWN => button(side, true),
+                WM_XBUTTONUP => button(side, false),
+                WM_MOUSEWHEEL if (high as i16) > 0 => Some((Input::WheelUp, true)),
+                WM_MOUSEWHEEL if (high as i16) < 0 => Some((Input::WheelDown, true)),
+                WM_MOUSEMOVE => {
+                    on_move(info.pt);
+                    None
+                }
+                _ => None,
+            };
+            if let Some((input, down)) = event {
+                if down {
+                    with_state(|state| state.origin = (info.pt.x, info.pt.y));
+                }
+                if handle(input, down) {
+                    return 1;
+                }
+            }
+        }
+    }
+    // SAFETY: передаём событие дальше без изменений.
+    unsafe { CallNextHookEx(null_mut(), code, wparam, lparam) }
+}
