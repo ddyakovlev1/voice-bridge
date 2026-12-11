@@ -1,2 +1,3 @@
 # Внутренние материалы сборки не должны попадать в статистику языков GitHub.
-.autopilot/** linguist-documentation
+.autopilot/** linguist-vendored
+.autopilot/** linguist-generated
