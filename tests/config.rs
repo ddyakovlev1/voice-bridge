@@ -1,0 +1,81 @@
+use std::fs;
+use std::path::PathBuf;
+
+use voice_bridge::config::{Hotkey, Input, MemoryMode, MouseButton, Settings};
+
+fn temp_file(name: &str) -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("config-{name}"));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir.join("settings.json")
+}
+
+fn defaults() -> Settings {
+    Settings {
+        // VK_RCONTROL
+        hotkey: Hotkey(vec![Input::Key(0xA3)]),
+        memory_mode: MemoryMode::KeepLoaded,
+        microphone: None,
+    }
+}
+
+#[test]
+fn missing_file_gives_defaults() {
+    assert_eq!(Settings::load(&temp_file("missing")), defaults());
+}
+
+#[test]
+fn saved_settings_are_loaded_back() {
+    let path = temp_file("roundtrip");
+    let settings = Settings {
+        hotkey: Hotkey(vec![
+            Input::Key(0xA2),
+            Input::Mouse(MouseButton::X1),
+            Input::WheelDown,
+        ]),
+        memory_mode: MemoryMode::UnloadIdle,
+        microphone: Some("Микрофон (USB \"Audio\")".to_string()),
+    };
+    settings.save(&path).unwrap();
+    assert_eq!(Settings::load(&path), settings);
+
+    // повторная запись поверх существующего файла
+    defaults().save(&path).unwrap();
+    assert_eq!(Settings::load(&path), defaults());
+}
+
+#[test]
+fn broken_file_gives_defaults() {
+    let path = temp_file("broken");
+    for text in [
+        "",
+        "{",
+        "не json",
+        "[1,2]",
+        r#"{"memory_mode":"sometimes"}"#,
+        r#"{"hotkey":"ctrl"}"#,
+    ] {
+        fs::write(&path, text).unwrap();
+        assert_eq!(Settings::load(&path), defaults(), "содержимое: {text:?}");
+    }
+    fs::write(&path, [0xff, 0xfe, 0x00]).unwrap();
+    assert_eq!(Settings::load(&path), defaults());
+}
+
+#[test]
+fn missing_fields_and_empty_hotkey_fall_back_to_defaults() {
+    let path = temp_file("partial");
+    // BOM оставляет «Блокнот»
+    fs::write(
+        &path,
+        "\u{feff}{\"memory_mode\":\"unload_idle\",\"hotkey\":[]}",
+    )
+    .unwrap();
+    assert_eq!(
+        Settings::load(&path),
+        Settings {
+            memory_mode: MemoryMode::UnloadIdle,
+            ..defaults()
+        }
+    );
+}

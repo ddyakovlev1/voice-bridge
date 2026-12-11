@@ -1,0 +1,27 @@
+[package]
+name = "voice-bridge"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+name = "voice_bridge"
+
+[dependencies]
+hound = "3.5"
+# без load-dynamic: тот тянет libloading → windows-link (raw-dylib), а ему на этой машине нечем
+# собрать import-библиотеки (у dlltool из тулчейна нет `as`). DLL грузим сами и передаём в ort::set_api.
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["alternative-backend", "api-24"] }
+rubato = "0.16"
+rustfft = "6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+
+# мел-признаки в отладочной сборке без этого считаются заметно дольше
+[profile.dev.package.rustfft]
+opt-level = 3
