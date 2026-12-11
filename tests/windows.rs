@@ -30,8 +30,18 @@ fn pump(duration: Duration) {
 }
 
 fn find(class: &str) -> isize {
-    // SAFETY: строка с нулём на конце.
-    unsafe { FindWindowW(wide(class).as_ptr(), null_mut()) as isize }
+    let class = wide(class);
+    // SAFETY: строка с нулём на конце; перебираем окна, пока не найдём видимое.
+    unsafe {
+        let mut window = FindWindowW(class.as_ptr(), null_mut());
+        while !window.is_null() {
+            if IsWindowVisible(window) != 0 {
+                return window as isize;
+            }
+            window = FindWindowExW(null_mut(), window, class.as_ptr(), null_mut());
+        }
+    }
+    0
 }
 
 #[test]
