@@ -20,7 +20,8 @@ pub struct CaptureVerdict {
 
 #[derive(Debug)]
 pub struct Capture {
-    started: Duration,
+    /// Время последнего события (или начала): от него считаются 10 с.
+    last_event: Duration,
     /// Нажатия, скрытые от приложения и ещё не отпущенные.
     held: Vec<Input>,
     done: bool,
@@ -29,14 +30,14 @@ pub struct Capture {
 impl Capture {
     pub fn new(at: Duration) -> Self {
         Capture {
-            started: at,
+            last_event: at,
             held: Vec::new(),
             done: false,
         }
     }
 
     pub fn on_input(&mut self, event: InputEvent) -> CaptureVerdict {
-        let InputEvent { input, down, .. } = event;
+        let InputEvent { input, down, at } = event;
         let mut swallow = true;
         let mut outcome = None;
         if is_wheel(input) {
@@ -62,21 +63,36 @@ impl Capture {
             // нажали ещё до начала захвата
             swallow = false;
         }
+        if swallow {
+            self.last_event = at;
+        }
         self.done |= outcome.is_some();
         CaptureVerdict { swallow, outcome }
     }
 
     pub fn on_tick(&mut self, at: Duration) -> Option<CaptureOutcome> {
         let deadline = self.deadline()?;
-        (at >= deadline).then(|| {
-            self.done = true;
-            CaptureOutcome::Cancelled
-        })
+        if at < deadline {
+            return None;
+        }
+        // отпускание потерялось (Ctrl+Alt+Del, Win+L, окно UAC): всё забываем
+        self.held.clear();
+        if self.done {
+            return None;
+        }
+        self.done = true;
+        Some(CaptureOutcome::Cancelled)
     }
 
-    /// Когда позвать [`Capture::on_tick`].
+    /// Когда позвать [`Capture::on_tick`]: 10 с после последнего события, пока захват
+    /// не закончен или хоть что-то считается зажатым.
     pub fn deadline(&self) -> Option<Duration> {
-        (!self.done && self.held.is_empty()).then(|| self.started + CAPTURE_TIMEOUT)
+        (!self.is_finished()).then(|| self.last_event + CAPTURE_TIMEOUT)
+    }
+
+    /// Что сейчас зажато (и скрыто от приложения), в порядке нажатия.
+    pub fn held(&self) -> &[Input] {
+        &self.held
     }
 
     /// Результат отдан и все скрытые нажатия отпущены: захват можно убирать.

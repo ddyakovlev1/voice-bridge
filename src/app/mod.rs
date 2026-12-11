@@ -194,6 +194,11 @@ impl App {
             HookEvent::Start => self.start_recording(),
             HookEvent::Stop => self.stop_recording(),
             HookEvent::Cancel => self.cancel_recording(),
+            HookEvent::CaptureHeld(held) => {
+                if self.capturing {
+                    self.overlay.set_held(&held);
+                }
+            }
             HookEvent::Captured(outcome) => {
                 self.capturing = false;
                 match outcome {

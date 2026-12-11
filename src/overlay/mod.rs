@@ -14,12 +14,11 @@ use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 pub use render::{BARS, Frame, Tone, margin, pill_size, render, tone_of};
 
-use crate::hotkey::{Hotkey, Input, MouseButton};
+use crate::hotkey::{Hotkey, Input};
 use crate::theme;
 
 const CLASS: &str = "VoiceBridgeOverlay";
@@ -83,29 +82,12 @@ fn target_monitor() -> (RECT, i32) {
     }
 }
 
-/// Названия зажатых сейчас клавиш и кнопок.
-fn held_names() -> Vec<String> {
-    let mut names = Vec::new();
-    for vk in (0x01u16..=0xFE).filter(|vk| !matches!(vk, 0x03 | 0x07 | 0x0A..=0x0B | 0x10..=0x12)) {
-        // SAFETY: чтение состояния клавиши без побочных эффектов.
-        let down = unsafe { GetAsyncKeyState(i32::from(vk)) } as u16 & 0x8000 != 0;
-        if !down {
-            continue;
-        }
-        let input = match vk {
-            0x01 => Input::Mouse(MouseButton::Left),
-            0x02 => Input::Mouse(MouseButton::Right),
-            0x04 => Input::Mouse(MouseButton::Middle),
-            0x05 => Input::Mouse(MouseButton::X1),
-            0x06 => Input::Mouse(MouseButton::X2),
-            _ => Input::Key(vk),
-        };
-        let name = Hotkey(vec![input]).to_string();
-        if !name.starts_with("Клавиша ") {
-            names.push(name);
-        }
-    }
-    names
+/// Названия зажатых клавиш и кнопок для плашек полоски захвата.
+pub fn key_names(held: &[Input]) -> Vec<String> {
+    held.iter()
+        .map(|&input| Hotkey(vec![input]).to_string())
+        .filter(|name| !name.starts_with("Клавиша "))
+        .collect()
 }
 
 impl View {
@@ -185,9 +167,6 @@ fn tick() {
     VIEW.with_borrow_mut(|slot| {
         let Some(view) = slot.as_mut() else { return };
         let animating = view.advance();
-        if view.state == OverlayState::Capture {
-            view.keys = held_names();
-        }
         if view.visible > 0.0 {
             view.paint();
         }
@@ -195,9 +174,7 @@ fn tick() {
             // SAFETY: окно живо.
             unsafe { ShowWindow(view.window, SW_HIDE) };
         }
-        let busy = animating
-            || view.spinning()
-            || (view.state == OverlayState::Capture && view.visible > 0.0);
+        let busy = animating || view.spinning();
         if !busy {
             // SAFETY: таймер своего окна.
             unsafe { KillTimer(view.window, TIMER) };
@@ -261,6 +238,17 @@ impl Overlay {
         }
     }
 
+    /// Плашки зажатых клавиш в полоске захвата; названия берутся из `Capture`.
+    pub fn set_held(&self, held: &[Input]) {
+        VIEW.with_borrow_mut(|slot| {
+            let Some(view) = slot.as_mut() else { return };
+            view.keys = key_names(held);
+            if view.state == OverlayState::Capture && view.visible > 0.0 {
+                view.paint();
+            }
+        });
+    }
+
     pub fn show(&self, state: OverlayState) {
         VIEW.with_borrow_mut(|slot| {
             let Some(view) = slot.as_mut() else { return };
@@ -306,10 +294,7 @@ impl Overlay {
             }
             // SAFETY: таймер своего окна; повторная установка только перезапускает его.
             unsafe {
-                if view.visible != view.target
-                    || view.spinning()
-                    || view.state == OverlayState::Capture
-                {
+                if view.visible != view.target || view.spinning() {
                     SetTimer(view.window, TIMER, FRAME_MS, None);
                 } else if view.target == 0.0 {
                     ShowWindow(view.window, SW_HIDE);

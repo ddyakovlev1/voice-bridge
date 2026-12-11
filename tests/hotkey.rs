@@ -344,3 +344,42 @@ fn hotkeys_are_named_for_the_user() {
     assert_eq!(name(&[X1]), "Боковая кнопка мыши 1");
     assert_eq!(name(&[key(F9)]), "F9");
 }
+
+#[test]
+fn capture_with_a_lost_release_ends_ten_seconds_after_the_last_event() {
+    // Ctrl+Alt+Del или Win+L: отпускание не дошло до хука
+    let mut c = Assigning(Capture::new(ms(0)));
+    assert_eq!(c.event(key(LCTRL), true, 1_000), (true, None));
+    assert_eq!(c.event(key(LALT), true, 1_200), (true, None));
+    assert_eq!(c.0.deadline(), Some(ms(11_200)));
+    assert_eq!(c.0.on_tick(ms(11_199)), None);
+    assert_eq!(c.0.on_tick(ms(11_200)), Some(CaptureOutcome::Cancelled));
+    assert!(c.0.is_finished(), "захват убран и больше не глотает ввод");
+}
+
+#[test]
+fn capture_forgets_a_press_whose_release_was_lost_after_the_result() {
+    let mut c = Assigning(Capture::new(ms(0)));
+    c.event(key(LCTRL), true, 10);
+    c.event(X1, true, 20);
+    assert_eq!(
+        c.event(key(LCTRL), false, 100),
+        (true, assigned(&[key(LCTRL), X1]))
+    );
+    assert!(!c.0.is_finished());
+    // отпускание боковой кнопки потерялось
+    assert_eq!(c.0.deadline(), Some(ms(10_100)));
+    assert_eq!(c.0.on_tick(ms(10_100)), None);
+    assert!(c.0.is_finished());
+}
+
+#[test]
+fn capture_exposes_what_is_held_as_events_arrive() {
+    let mut c = Assigning(Capture::new(ms(0)));
+    assert!(c.0.held().is_empty());
+    c.event(key(LCTRL), true, 10);
+    c.event(key(LALT), true, 20);
+    assert_eq!(c.0.held(), [key(LCTRL), key(LALT)]);
+    let names: Vec<String> = voice_bridge::overlay::key_names(c.0.held());
+    assert_eq!(names, ["Левый Ctrl", "Левый Alt"]);
+}

@@ -178,6 +178,13 @@ fn needs_comma(kept: &[Token], rest: &[Token]) -> bool {
     let Some(next) = next else {
         return false;
     };
+    // после самого союза запятой не бывает: «Когда, э-э, он придёт» → «Когда он придёт»
+    if kept
+        .last()
+        .is_some_and(|t| SUBORDINATORS.contains(&t.key().as_str()))
+    {
+        return false;
+    }
     COMMA_BEFORE.contains(&next.as_str())
         || next.starts_with("котор")
         || in_subordinate_clause(kept)
@@ -204,14 +211,11 @@ fn repair_punctuation(kept: &mut [Token], removed_trail: &str, rest: &[Token]) {
         previous.trail.push_str(&end);
         return;
     }
-    if !removed_trail.contains(',') {
-        return;
-    }
     if previous.trail.ends_with(',') {
         if !comma_needed {
             previous.trail.pop();
         }
-    } else if comma_needed && !previous.has_break() {
+    } else if removed_trail.contains(',') && comma_needed && !previous.has_break() {
         previous.trail.push(',');
     }
 }
@@ -242,8 +246,12 @@ fn remove_fillers(tokens: Vec<Token>) -> Vec<Token> {
     while i < tokens.len() {
         let rest = &tokens[i..];
         // одиночное «м» — тоже заминка, но после числа это метры
-        let lone_m = rest[0].key() == "м" && !kept.last().is_some_and(|t| is_number(&t.key()));
-        let always = if lone_m || is_hesitation(&rest[0].key()) {
+        let after_number = kept.last().is_some_and(|t| is_number(&t.key()));
+        let unit = matches!(rest[0].key().as_str(), "м" | "мм") && after_number;
+        let lone_m = rest[0].key() == "м" && !after_number;
+        let always = if unit {
+            None
+        } else if lone_m || is_hesitation(&rest[0].key()) {
             Some(1)
         } else {
             match_phrase(rest, ALWAYS)

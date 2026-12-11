@@ -28,6 +28,8 @@ pub enum HookEvent {
     Stop,
     Cancel,
     Captured(CaptureOutcome),
+    /// Что сейчас зажато при назначении клавиши (для плашек в полоске).
+    CaptureHeld(Vec<Input>),
 }
 
 enum Command {
@@ -147,6 +149,7 @@ fn on_command(command: Command) {
             Command::StartCapture => {
                 state.recognizer.reset();
                 state.capture = Some(Capture::new(state.epoch.elapsed()));
+                (state.sink)(HookEvent::CaptureHeld(Vec::new()));
             }
             Command::Reset => state.recognizer.reset(),
         }
@@ -163,6 +166,7 @@ fn on_timer() {
             if let Some(outcome) = capture.on_tick(at) {
                 (state.sink)(HookEvent::Captured(outcome));
             }
+            (state.sink)(HookEvent::CaptureHeld(capture.held().to_vec()));
             if capture.is_finished() {
                 state.capture = None;
             }
@@ -209,6 +213,7 @@ impl State {
             if let Some(outcome) = verdict.outcome {
                 (self.sink)(HookEvent::Captured(outcome));
             }
+            (self.sink)(HookEvent::CaptureHeld(capture.held().to_vec()));
             if capture.is_finished() {
                 self.capture = None;
             }
