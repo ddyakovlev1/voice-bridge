@@ -13,7 +13,7 @@ window.STATE =
   "skillDir": "C:/Users/Danil/.agents/skills/autopilot",
   "baseCommit": "57649ea",
   "startedAt": "2026-12-11T14:55:35-05:00",
-  "updatedAt": "2026-12-11T15:12:50-05:00",
+  "updatedAt": "2026-12-11T15:13:35-05:00",
   "finishedAt": null,
   "stages": [
     {
@@ -63,8 +63,8 @@ window.STATE =
   "requirements": {
     "total": 8,
     "done": 3,
-    "inTicket": 0,
-    "inSpec": 4,
+    "inTicket": 4,
+    "inSpec": 0,
     "placeholder": 0,
     "deferred": 0,
     "dropped": 1
@@ -90,15 +90,40 @@ window.STATE =
       "review": "нет",
       "model": "обычная",
       "status": "done",
-      "retries": 0,
-      "repairs": 0,
       "startedAt": "2026-12-11T15:05:43-05:00",
       "finishedAt": "2026-12-11T15:12:50-05:00",
+      "retries": 0,
+      "repairs": 0,
       "tests": {
         "passed": 16,
         "failed": 0
       },
       "commit": "d808fd3"
+    },
+    {
+      "id": "02",
+      "title": "Версия 1.0.2 и локальная release-сборка",
+      "requirements": [
+        "G01",
+        "G02",
+        "G03",
+        "G04"
+      ],
+      "blockedBy": [
+        "01"
+      ],
+      "wave": 2,
+      "zone": [
+        "Cargo.toml",
+        "Cargo.lock",
+        "CHANGELOG.md",
+        "README.md"
+      ],
+      "review": "нет",
+      "model": "обычная",
+      "status": "pending",
+      "retries": 0,
+      "repairs": 0
     }
   ],
   "tests": {
@@ -146,9 +171,11 @@ window.STATE =
     "2026-12-11T15:05:42-05:00",
     "2026-12-11T15:05:43-05:00",
     "2026-12-11T15:09:11-05:00",
-    "2026-12-11T15:12:50-05:00"
+    "2026-12-11T15:12:50-05:00",
+    "2026-12-11T15:13:34-05:00",
+    "2026-12-11T15:13:35-05:00"
   ],
-  "rev": 20,
+  "rev": 22,
   "waiting": null,
   "waits": [
     {
@@ -278,6 +305,18 @@ window.STATE =
         "passed": 16,
         "failed": 0
       }
+    },
+    {
+      "t": "2026-12-11T15:13:34-05:00",
+      "k": "tickets",
+      "n": 2
+    },
+    {
+      "t": "2026-12-11T15:13:35-05:00",
+      "k": "gate",
+      "g": "G3",
+      "ok": true,
+      "problems": 0
     }
   ],
   "reqList": [
@@ -305,22 +344,22 @@ window.STATE =
     {
       "id": "G01",
       "text": "«переустанавливай локальную версию»",
-      "status": "in-spec"
+      "status": "in-ticket"
     },
     {
       "id": "G02",
       "text": "«сливай текущую ветку в мейн-ветку»",
-      "status": "in-spec"
+      "status": "in-ticket"
     },
     {
       "id": "G03",
       "text": "«выпускай новый релиз»",
-      "status": "in-spec"
+      "status": "in-ticket"
     },
     {
       "id": "G04",
       "text": "«выключай компьютер»",
-      "status": "in-spec"
+      "status": "in-ticket"
     }
   ],
   "gates": {
@@ -339,7 +378,7 @@ window.STATE =
     },
     "G3": {
       "ok": true,
-      "at": "2026-12-11T15:05:20-05:00",
+      "at": "2026-12-11T15:13:35-05:00",
       "problems": 0
     }
   },
