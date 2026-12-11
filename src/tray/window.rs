@@ -63,6 +63,15 @@ fn animate() -> bool {
     theme::animations_enabled()
 }
 
+/// Какой пункт подменю подсветить сразу после открытия: под курсором, иначе первый
+/// доступный — как в системном меню, чтобы подменю не появлялось «пустым».
+fn initial_hover(panel: &Panel, origin: (i32, i32), pointer: (i32, i32)) -> Option<usize> {
+    panel
+        .hit(pointer.0 - origin.0, pointer.1 - origin.1)
+        .filter(|&row| panel.entries[row].selectable())
+        .or_else(|| panel.entries.iter().position(Entry::selectable))
+}
+
 impl Level {
     fn new(panel: Panel, origin: (i32, i32), window: HWND) -> Level {
         Level {
@@ -144,6 +153,15 @@ impl Session {
 
     fn open_sub(&mut self, index: usize, select_first: bool) {
         if matches!(&self.sub, Some((open, _)) if *open == index) {
+            // подменю уже открыто наведением; щелчок делает его активным
+            if select_first {
+                if let Some((_, level)) = self.sub.as_mut() {
+                    let hover = initial_hover(&level.panel, level.origin, cursor());
+                    level.set_hover(hover);
+                    level.hover.t = 1.0;
+                }
+                self.focus = Focus::Sub;
+            }
             return;
         }
         let dpi = self.root.panel.dpi;
@@ -158,11 +176,9 @@ impl Session {
         y = y.min(self.work.bottom - panel.height).max(self.work.top);
         x = x.max(self.work.left);
         let mut level = Level::new(panel, (x, y), self.sub_window);
-        if select_first {
-            let first = level.panel.entries.iter().position(Entry::selectable);
-            level.set_hover(first);
-            level.hover.t = 1.0;
-        }
+        let hover = initial_hover(&level.panel, level.origin, cursor());
+        level.set_hover(hover);
+        level.hover.t = 1.0;
         self.root.hover.open = Some(index);
         let m = margin(dpi);
         let canvas = level.panel.paint(level.hover);
@@ -541,5 +557,51 @@ pub(super) fn run(app_window: HWND, entries: Vec<Entry>) -> Option<TrayCommand> 
         DestroyWindow(root_window);
         PostMessageW(app_window, WM_NULL, 0, 0);
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::MemoryMode;
+    use crate::tray::MenuState;
+    use crate::tray::menu::entries;
+
+    fn state() -> MenuState {
+        MenuState {
+            hotkey: "Правый Ctrl".into(),
+            autostart: false,
+            memory_mode: MemoryMode::KeepLoaded,
+            microphone: None,
+            devices: vec!["Гарнитура".into(), "Встроенный".into()],
+        }
+    }
+
+    /// Подменю, открытое наведением на «>», сразу показывает наведение на первый пункт,
+    /// даже если курсор остался на родительском пункте.
+    #[test]
+    fn submenu_opens_with_first_item_hovered() {
+        let root = Panel::new(entries(&state()), 96, i32::MAX);
+        let sub = Panel::new(root.entries[1].children.clone(), 96, i32::MAX);
+        let origin = (500, 500);
+        let (top, height) = root.row(1);
+        // курсор на карете «>» пункта «Микрофон», вне тела подменю
+        let pointer = (500 + root.width - 16, 500 + top + height / 2);
+        assert!(
+            sub.hit(pointer.0 - origin.0, pointer.1 - origin.1)
+                .is_none()
+        );
+        assert_eq!(initial_hover(&sub, origin, pointer), Some(0));
+    }
+
+    /// Если подменю раскрылось прямо под курсором, подсвечивается пункт под ним.
+    #[test]
+    fn submenu_hover_follows_pointer() {
+        let root = Panel::new(entries(&state()), 96, i32::MAX);
+        let sub = Panel::new(root.entries[1].children.clone(), 96, i32::MAX);
+        let origin = (500, 500);
+        let (top, height) = sub.row(1);
+        let pointer = (origin.0 + 40, origin.1 + top + height / 2);
+        assert_eq!(initial_hover(&sub, origin, pointer), Some(1));
     }
 }

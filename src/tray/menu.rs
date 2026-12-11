@@ -367,7 +367,14 @@ pub fn preview(
     if let Some(i) = open {
         let sub = Panel::new(root.entries[i].children.clone(), dpi, i32::MAX);
         let (dx, dy) = submenu_offset(&root, i, &sub);
-        sub_canvas = Some((sub.paint(Hover::default()), dx, dy));
+        // живое подменю открывается с наведением на первом пункте
+        let hover = Hover {
+            current: sub.entries.iter().position(Entry::selectable),
+            previous: None,
+            t: 1.0,
+            open: None,
+        };
+        sub_canvas = Some((sub.paint(hover), dx, dy));
     }
     let (w, h) = sub_canvas.as_ref().map_or((0, 0), |(c, dx, dy)| {
         (c.width as i32 + dx, c.height as i32 + dy)
