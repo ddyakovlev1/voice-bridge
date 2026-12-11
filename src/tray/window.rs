@@ -456,7 +456,8 @@ pub(super) fn run(app_window: HWND, entries: Vec<Entry>) -> Option<TrayCommand> 
         wc.lpszClassName = class.as_ptr();
         RegisterClassW(&wc);
         let root_window = create(&class, 0);
-        let sub_window = create(&class, WS_EX_NOACTIVATE | WS_EX_TRANSPARENT);
+        // не WS_EX_TRANSPARENT: иначе курсор и мышь уходят в окно под подменю
+        let sub_window = create(&class, WS_EX_NOACTIVATE);
         if root_window.is_null() || sub_window.is_null() {
             return None;
         }
