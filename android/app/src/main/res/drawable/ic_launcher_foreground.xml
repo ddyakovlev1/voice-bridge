@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- микрофон на сетке 24, масштаб 2,2 и сдвиг в центр безопасной зоны -->
+    <group
+        android:scaleX="2.2"
+        android:scaleY="2.2"
+        android:translateX="27.6"
+        android:translateY="27.6">
+        <path
+            android:fillColor="@android:color/white"
+            android:pathData="M12,2a3,3 0 0 0 -3,3v7a3,3 0 0 0 6,0V5a3,3 0 0 0 -3,-3z" />
+        <path
+            android:fillColor="@android:color/transparent"
+            android:pathData="M19,10v2a7,7 0 0 1 -14,0v-2M12,19v3"
+            android:strokeColor="@android:color/white"
+            android:strokeLineCap="round"
+            android:strokeWidth="1.75" />
+    </group>
+</vector>

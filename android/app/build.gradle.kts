@@ -49,7 +49,11 @@ android {
             ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
         }
         release {
-            ndk { abiFilters += listOf("arm64-v8a") }
+            // -PwithX86 добавляет x86_64: проверить release-сборку на эмуляторе (на ARM-трансляции
+            // эмулятора библиотека ONNX Runtime падает); в выпуск идёт только arm64
+            ndk {
+                abiFilters += if (project.hasProperty("withX86")) listOf("arm64-v8a", "x86_64") else listOf("arm64-v8a")
+            }
             isMinifyEnabled = false
             // отладочный ключ этой машины (~/.android/debug.keystore): обновления ставятся поверх,
             // пока ключ на месте
@@ -69,6 +73,13 @@ android {
 
     lint {
         checkReleaseBuilds = false
+    }
+
+    // образец речи для инструментального теста берётся из общих тестовых данных репозитория
+    sourceSets {
+        getByName("androidTest") {
+            assets.srcDir("../../tests/fixtures")
+        }
     }
 
     testOptions {
@@ -98,6 +109,7 @@ dependencies {
     testImplementation("org.jetbrains.kotlin:kotlin-test-junit:2.1.20")
 
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation("androidx.test:core:1.6.1")
     androidTestImplementation("androidx.test:runner:1.6.2")
     androidTestImplementation("androidx.test:rules:1.6.1")
     androidTestImplementation("androidx.test.uiautomator:uiautomator:2.3.0")

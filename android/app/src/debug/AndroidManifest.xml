@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Только отладочная сборка: подать wav вместо записи и поле для инструментальных тестов. -->
+    <application>
+        <activity
+            android:name=".debug.TestFieldActivity"
+            android:exported="true" />
+
+        <receiver
+            android:name=".debug.DebugDictateReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="io.github.ddyakovlev1.voicebridge.debug.DICTATE" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>

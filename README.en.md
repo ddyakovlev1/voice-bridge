@@ -119,6 +119,20 @@ Get-Content out.txt
 
 `--transcribe` reads a WAV file (16 kHz mono, other formats are converted), runs the same recognition and cleanup and prints the text to stdout. The GUI app has no console, so the output must be redirected.
 
+## Android
+
+The same dictation on a phone: put the cursor in a field of any app and a round button appears next to it. Hold it and speak (volume bars run on the button), release — a circle spins, then a checkmark appears; tap it and the text lands at the cursor. Recognition runs on the phone, offline (the app has no network permission), with the same GigaAM-v4 model.
+
+**Install**
+
+1. Download `voice-bridge.apk` from the [release page](https://github.com/ddyakovlev1/voice-bridge/releases/latest) and open the file on the phone. Android 8 or newer, 64-bit phone. If the system asks, allow installing from that source.
+2. Open Voice Bridge. The screen shows two steps:
+   - **Microphone** — tap "Turn on" and allow audio recording.
+   - **Accessibility service** — tap "Turn on", pick "Voice Bridge" in the list and switch it on. This is how the button is drawn over other apps and the text is inserted into fields. On Android 13 and newer, if the switch is grey: Settings → Apps → Voice Bridge → ⋮ menu → "Allow restricted settings", then try again.
+3. Put the cursor in a field (the "Try it" field on the settings screen works too) and the button appears. Drag it anywhere; it remembers the place.
+
+**Settings:** insert mode (with a checkmark by default, or direct), interface language, unloading the model from memory after 10 idle minutes. There is no button in password fields. Moving your finger far from the button while recording cancels it. If a field refuses the insert, the text is copied to the clipboard. To build the APK yourself: `powershell -ExecutionPolicy Bypass -File build-android.ps1` (after `setup.ps1`); the result is `dist\voice-bridge.apk`.
+
 ## How it works
 
 1. A **hook** catches the keyboard and mouse and does only light work in the callback.

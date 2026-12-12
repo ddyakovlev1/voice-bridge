@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name" translatable="false">Voice Bridge</string>
+    <!-- Описание службы показывает система, до запуска приложения; поэтому сразу на двух языках. -->
+    <string name="service_description" translatable="false">Кнопка диктовки над полями ввода: держите и говорите, текст вставится там, где курсор. / Dictation button over text fields: hold and speak, the text lands at the cursor.</string>
 </resources>
