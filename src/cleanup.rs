@@ -353,3 +353,13 @@ fn render(mut tokens: Vec<Token>) -> String {
 pub fn clean(text: &str) -> String {
     render(collapse_repeats(remove_fillers(tokenize(text))))
 }
+
+/// Текст в том виде, в каком он вставляется: с пробелом на конце, чтобы
+/// следующая диктовка не прилипла к точке.
+pub fn for_insertion(text: &str) -> String {
+    if text.is_empty() {
+        String::new()
+    } else {
+        format!("{text} ")
+    }
+}

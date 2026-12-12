@@ -1,4 +1,4 @@
-use voice_bridge::cleanup::clean;
+use voice_bridge::cleanup::{clean, for_insertion};
 
 #[track_caller]
 fn check(cases: &[(&str, &str)]) {
@@ -184,4 +184,12 @@ fn comma_around_a_removed_filler_is_kept_before_a_subordinate_clause() {
 #[test]
 fn hesitation_between_a_comma_and_a_word() {
     check(&[("Открой, ммм файл.", "Открой файл.")]);
+}
+
+#[test]
+fn next_dictation_does_not_stick_to_the_previous_one() {
+    let typed = [for_insertion("Первое."), for_insertion("Второе.")].concat();
+    assert_eq!(typed, "Первое. Второе. ");
+    assert_eq!(for_insertion("без точки"), "без точки ");
+    assert_eq!(for_insertion(""), "");
 }

@@ -115,7 +115,7 @@ fn wait_release(hotkey: &[Input]) -> bool {
 /// Распознаёт и печатает; возвращает сообщение для полоски.
 fn deliver(engine: &mut Engine, samples: &[f32], hotkey: &[Input]) -> Option<String> {
     let text = match engine.transcribe(samples) {
-        Ok(text) => cleanup::clean(&text),
+        Ok(text) => cleanup::for_insertion(&cleanup::clean(&text)),
         Err(error) => return Some(error.to_string()),
     };
     if text.is_empty() {
