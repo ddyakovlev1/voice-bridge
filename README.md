@@ -1,5 +1,9 @@
 <p align="center">
-  <img src="docs/assets/banner.png" alt="Voice Bridge — локальная диктовка для Windows" width="100%">
+  <img src="docs/assets/banner-ru.png" alt="Voice Bridge — локальная диктовка для Windows" width="100%">
+</p>
+
+<p align="center">
+  <b>Русский</b> · <a href="README.en.md">English</a>
 </p>
 
 <p align="center">
@@ -24,14 +28,14 @@
 ## Как это выглядит
 
 <p align="center">
-  <img src="docs/assets/menu.png" alt="Меню в трее с подменю микрофона" width="600">
+  <img src="docs/assets/tray-menu.png" alt="Меню в трее с подменю микрофона" width="600">
 </p>
 
 <p align="center"><sub>Меню в трее: горячая клавиша, микрофон, режим памяти и запуск вместе с Windows.</sub></p>
 
 | Запись | Распознавание | Текст в буфере |
 |:---:|:---:|:---:|
-| <img src="docs/assets/overlay-recording.png" alt="Индикатор записи" width="163"> | <img src="docs/assets/overlay-processing.png" alt="Индикатор распознавания" width="281"> | <img src="docs/assets/overlay-copied.png" alt="Текст скопирован в буфер" width="281"> |
+| <img src="docs/assets/pill-recording.png" alt="Индикатор записи" width="163"> | <img src="docs/assets/pill-processing.png" alt="Индикатор распознавания" width="281"> | <img src="docs/assets/pill-copied.png" alt="Текст скопирован в буфер" width="281"> |
 | Уровень микрофона | «Распознаю…» | Если вставка недоступна |
 
 ## Возможности
