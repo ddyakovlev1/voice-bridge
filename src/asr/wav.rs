@@ -5,11 +5,17 @@ use std::path::Path;
 use rubato::{FftFixedIn, Resampler};
 
 use super::{Error, Result, SAMPLE_RATE};
+use crate::lang::tr;
 
 /// Любой PCM или float wav → 16 кГц моно в диапазоне [-1, 1].
 pub fn read_16k(path: &Path) -> Result<Vec<f32>> {
-    let broken =
-        |e: hound::Error| Error::new(format!("не прочитан wav-файл {}: {e}", path.display()));
+    let broken = |e: hound::Error| {
+        Error::new(format!(
+            "{} {}: {e}",
+            tr("не прочитан wav-файл", "cannot read wav file"),
+            path.display()
+        ))
+    };
     let mut reader = hound::WavReader::open(path).map_err(broken)?;
     let spec = reader.spec();
     let interleaved: Vec<f32> = match spec.sample_format {
@@ -40,7 +46,11 @@ pub fn resample_to_16k(samples: &[f32], rate: u32) -> Result<Vec<f32>> {
         return Ok(samples.to_vec());
     }
     let failed = |e: &dyn std::fmt::Display| {
-        Error::new(format!("не пересчитывается частота {rate} Гц: {e}"))
+        Error::new(format!(
+            "{} {rate} {}: {e}",
+            tr("не пересчитывается частота", "cannot resample from"),
+            tr("Гц", "Hz")
+        ))
     };
     let mut resampler = FftFixedIn::<f32>::new(rate as usize, SAMPLE_RATE as usize, 1024, 2, 1)
         .map_err(|e| failed(&e))?;

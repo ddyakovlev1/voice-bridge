@@ -15,6 +15,7 @@ use ort::session::Session;
 use ort::sys::{ORT_API_VERSION, OrtApiBase};
 
 use super::{Error, Result, model_error};
+use crate::lang::tr;
 
 type GetApiBase = unsafe extern "system" fn() -> *const OrtApiBase;
 
@@ -36,9 +37,18 @@ pub fn init_runtime(dll: &Path) -> Result<()> {
     if ENVIRONMENT.get().is_some() {
         return Ok(());
     }
-    let failed = |why: &str| Error::new(format!("{why}: {}. Запустите setup.ps1", dll.display()));
+    let failed = |why: &str| {
+        Error::new(format!(
+            "{why}: {}. {}",
+            dll.display(),
+            tr("Запустите setup.ps1", "Run setup.ps1")
+        ))
+    };
     if !dll.is_absolute() || !dll.is_file() {
-        return Err(failed("не найдена библиотека распознавания"));
+        return Err(failed(tr(
+            "не найдена библиотека распознавания",
+            "recognition library not found",
+        )));
     }
 
     let wide: Vec<u16> = dll.as_os_str().encode_wide().chain([0]).collect();
@@ -50,18 +60,27 @@ pub fn init_runtime(dll: &Path) -> Result<()> {
             LOAD_WITH_ALTERED_SEARCH_PATH,
         );
         if module.is_null() {
-            return Err(failed("не загружается библиотека распознавания"));
+            return Err(failed(tr(
+                "не загружается библиотека распознавания",
+                "cannot load the recognition library",
+            )));
         }
         let name: &CStr = c"OrtGetApiBase";
         let get_api_base = GetProcAddress(module, name.as_ptr().cast())
-            .ok_or_else(|| failed("это не ONNX Runtime"))?;
+            .ok_or_else(|| failed(tr("это не ONNX Runtime", "this is not ONNX Runtime")))?;
         let base = get_api_base();
         if base.is_null() {
-            return Err(failed("это не ONNX Runtime"));
+            return Err(failed(tr(
+                "это не ONNX Runtime",
+                "this is not ONNX Runtime",
+            )));
         }
         let api = ((*base).GetApi)(ORT_API_VERSION);
         if api.is_null() {
-            return Err(failed("слишком старая библиотека распознавания"));
+            return Err(failed(tr(
+                "слишком старая библиотека распознавания",
+                "the recognition library is too old",
+            )));
         }
         (*api).clone()
     };
@@ -76,11 +95,19 @@ pub fn init_runtime(dll: &Path) -> Result<()> {
 }
 
 pub(super) fn load_session(path: &Path) -> Result<Session> {
-    let environment = ENVIRONMENT
-        .get()
-        .ok_or_else(|| Error::new("библиотека распознавания не загружена"))?;
-    let bytes = fs::read(path)
-        .map_err(|e| Error::new(format!("не прочитан файл {}: {e}", path.display())))?;
+    let environment = ENVIRONMENT.get().ok_or_else(|| {
+        Error::new(tr(
+            "библиотека распознавания не загружена",
+            "the recognition library is not loaded",
+        ))
+    })?;
+    let bytes = fs::read(path).map_err(|e| {
+        Error::new(format!(
+            "{} {}: {e}",
+            tr("не прочитан файл", "cannot read file"),
+            path.display()
+        ))
+    })?;
     // без арены и шаблона памяти она возвращается системе при выгрузке модели
     let cpu = ep::CPU::default().with_arena_allocator(false).build();
     Session::builder(environment)
@@ -93,5 +120,11 @@ pub(super) fn load_session(path: &Path) -> Result<Session> {
         .with_config_entry("session.intra_op.allow_spinning", "0")
         .map_err(model_error)?
         .commit_from_memory(&bytes)
-        .map_err(|e| Error::new(format!("не загружается модель {}: {e}", path.display())))
+        .map_err(|e| {
+            Error::new(format!(
+                "{} {}: {e}",
+                tr("не загружается модель", "cannot load model"),
+                path.display()
+            ))
+        })
 }

@@ -534,6 +534,7 @@ mod tests {
             memory_mode: MemoryMode::KeepLoaded,
             microphone: None,
             devices: vec!["Гарнитура".into(), "Встроенный".into()],
+            language: crate::lang::Language::Ru,
         }
     }
 

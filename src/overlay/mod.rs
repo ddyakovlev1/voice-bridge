@@ -86,7 +86,7 @@ fn target_monitor() -> (RECT, i32) {
 pub fn key_names(held: &[Input]) -> Vec<String> {
     held.iter()
         .map(|&input| Hotkey(vec![input]).to_string())
-        .filter(|name| !name.starts_with("Клавиша "))
+        .filter(|name| !name.starts_with("Клавиша ") && !name.starts_with("Key "))
         .collect()
 }
 

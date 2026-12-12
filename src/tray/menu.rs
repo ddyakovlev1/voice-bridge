@@ -3,6 +3,7 @@
 use super::{MenuState, TrayCommand};
 use crate::config::MemoryMode;
 use crate::icons::{self, Icon};
+use crate::lang::{Language, tr};
 use crate::theme::{self, Canvas, Rect, TextStyle, measure_text};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,7 +78,7 @@ impl Entry {
     }
 }
 
-/// Пункты меню в порядке показа. Подписи — глаголы, по-русски.
+/// Пункты меню в порядке показа. Подписи — глаголы, на языке интерфейса.
 pub fn entries(state: &MenuState) -> Vec<Entry> {
     // выбранный, но отключённый микрофон остаётся в списке
     let missing = state
@@ -86,8 +87,11 @@ pub fn entries(state: &MenuState) -> Vec<Entry> {
         .filter(|chosen| !state.devices.contains(chosen));
 
     let mut microphones = vec![
-        Entry::item("Системный по умолчанию", TrayCommand::SetMicrophone(None))
-            .checked(state.microphone.is_none()),
+        Entry::item(
+            tr("Системный по умолчанию", "System default"),
+            TrayCommand::SetMicrophone(None),
+        )
+        .checked(state.microphone.is_none()),
     ];
     for name in &state.devices {
         microphones.push(
@@ -96,7 +100,11 @@ pub fn entries(state: &MenuState) -> Vec<Entry> {
         );
     }
     if let Some(name) = missing {
-        let mut gone = Entry::item(&format!("{name} (отключён)"), TrayCommand::Exit).checked(true);
+        let mut gone = Entry::item(
+            &format!("{name} ({})", tr("отключён", "disconnected")),
+            TrayCommand::Exit,
+        )
+        .checked(true);
         gone.action = None;
         gone.enabled = false;
         microphones.push(gone);
@@ -104,26 +112,40 @@ pub fn entries(state: &MenuState) -> Vec<Entry> {
 
     let memory = vec![
         Entry::item(
-            "Держать модель всегда",
+            tr("Держать модель всегда", "Keep the model loaded"),
             TrayCommand::SetMemoryMode(MemoryMode::KeepLoaded),
         )
         .checked(state.memory_mode == MemoryMode::KeepLoaded),
         Entry::item(
-            "Выгружать в простое",
+            tr("Выгружать в простое", "Unload when idle"),
             TrayCommand::SetMemoryMode(MemoryMode::UnloadIdle),
         )
         .checked(state.memory_mode == MemoryMode::UnloadIdle)
-        .hint("10 минут".to_string()),
+        .hint(tr("10 минут", "10 minutes").to_string()),
     ];
 
+    // названия языков не переводятся: свой найдёт каждый
+    let languages = [("Русский", Language::Ru), ("English", Language::En)]
+        .into_iter()
+        .map(|(name, language)| {
+            Entry::item(name, TrayCommand::SetLanguage(language))
+                .checked(state.language == language)
+        })
+        .collect();
+
     vec![
-        Entry::item("Горячая клавиша…", TrayCommand::ChangeHotkey).hint(state.hotkey.clone()),
-        Entry::submenu("Микрофон", microphones),
-        Entry::submenu("Режим памяти", memory),
-        Entry::item("Запускать вместе с Windows", TrayCommand::ToggleAutostart)
-            .checked(state.autostart),
+        Entry::item(tr("Горячая клавиша…", "Hotkey…"), TrayCommand::ChangeHotkey)
+            .hint(state.hotkey.clone()),
+        Entry::submenu(tr("Микрофон", "Microphone"), microphones),
+        Entry::submenu(tr("Режим памяти", "Memory mode"), memory),
+        Entry::item(
+            tr("Запускать вместе с Windows", "Start with Windows"),
+            TrayCommand::ToggleAutostart,
+        )
+        .checked(state.autostart),
+        Entry::submenu(tr("Язык (Language)", "Language"), languages),
         Entry::separator(),
-        Entry::item("Выход", TrayCommand::Exit),
+        Entry::item(tr("Выход", "Exit"), TrayCommand::Exit),
     ]
 }
 

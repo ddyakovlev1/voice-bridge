@@ -1,102 +1,14 @@
 //! Картинки интерфейса для проверки глазами: меню, индикатор во всех состояниях, значок.
 //! Файлы ложатся в `tests/screens/` (в git не коммитятся). Заодно проверяются размеры и цвета.
 
-use std::fs;
-use std::path::PathBuf;
+mod common;
 
+use common::save;
 use voice_bridge::config::MemoryMode;
+use voice_bridge::lang::Language;
 use voice_bridge::overlay::{self, BARS, Frame, OverlayState, Tone};
-use voice_bridge::theme::{self, Canvas, Color};
+use voice_bridge::theme::{self, Canvas};
 use voice_bridge::tray::{self, MenuState};
-
-// ---------- PNG без зависимостей: несжатые блоки deflate ----------
-
-fn crc32(bytes: &[u8]) -> u32 {
-    let mut crc = 0xFFFF_FFFFu32;
-    for &byte in bytes {
-        crc ^= u32::from(byte);
-        for _ in 0..8 {
-            crc = if crc & 1 != 0 {
-                0xEDB8_8320 ^ (crc >> 1)
-            } else {
-                crc >> 1
-            };
-        }
-    }
-    !crc
-}
-
-fn adler32(bytes: &[u8]) -> u32 {
-    let (mut a, mut b) = (1u32, 0u32);
-    for &byte in bytes {
-        a = (a + u32::from(byte)) % 65521;
-        b = (b + a) % 65521;
-    }
-    b << 16 | a
-}
-
-fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
-    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
-    let mut body = kind.to_vec();
-    body.extend_from_slice(data);
-    out.extend_from_slice(&body);
-    out.extend_from_slice(&crc32(&body).to_be_bytes());
-}
-
-fn png(width: usize, height: usize, rgb: &[u8]) -> Vec<u8> {
-    let mut raw = Vec::with_capacity((width * 3 + 1) * height);
-    for row in rgb.chunks(width * 3) {
-        raw.push(0);
-        raw.extend_from_slice(row);
-    }
-    let mut zlib = vec![0x78, 0x01];
-    let blocks: Vec<&[u8]> = raw.chunks(65535).collect();
-    for (i, block) in blocks.iter().enumerate() {
-        zlib.push(u8::from(i + 1 == blocks.len()));
-        zlib.extend_from_slice(&(block.len() as u16).to_le_bytes());
-        zlib.extend_from_slice(&(!(block.len() as u16)).to_le_bytes());
-        zlib.extend_from_slice(block);
-    }
-    zlib.extend_from_slice(&adler32(&raw).to_be_bytes());
-    let mut out = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
-    let mut header = Vec::new();
-    header.extend_from_slice(&(width as u32).to_be_bytes());
-    header.extend_from_slice(&(height as u32).to_be_bytes());
-    header.extend_from_slice(&[8, 2, 0, 0, 0]);
-    chunk(&mut out, b"IHDR", &header);
-    chunk(&mut out, b"IDAT", &zlib);
-    chunk(&mut out, b"IEND", &[]);
-    out
-}
-
-fn screens_dir() -> PathBuf {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests")
-        .join("screens");
-    fs::create_dir_all(&dir).unwrap();
-    dir
-}
-
-/// Кладёт холст на фон и увеличивает в `zoom` раз без сглаживания.
-fn save(name: &str, canvas: &Canvas, backdrop: Color, zoom: usize) {
-    let rgba = canvas.to_rgba();
-    let (w, h) = (canvas.width * zoom, canvas.height * zoom);
-    let mut rgb = Vec::with_capacity(w * h * 3);
-    for y in 0..h {
-        for x in 0..w {
-            let i = ((y / zoom) * canvas.width + x / zoom) * 4;
-            let a = f32::from(rgba[i + 3]) / 255.0;
-            for (c, back) in [
-                (rgba[i], backdrop.r),
-                (rgba[i + 1], backdrop.g),
-                (rgba[i + 2], backdrop.b),
-            ] {
-                rgb.push((f32::from(c) * a + f32::from(back) * (1.0 - a)).round() as u8);
-            }
-        }
-    }
-    fs::write(screens_dir().join(name), png(w, h, &rgb)).unwrap();
-}
 
 fn menu_state() -> MenuState {
     MenuState {
@@ -108,6 +20,7 @@ fn menu_state() -> MenuState {
             "Микрофон (Realtek High Definition Audio)".to_string(),
             "Гарнитура (USB Audio Device)".to_string(),
         ],
+        language: Language::Ru,
     }
 }
 
@@ -139,8 +52,8 @@ fn frame<'a>(
 fn menu_has_fixed_item_height_and_hover_fill() {
     let state = menu_state();
     let plain = tray::menu_preview(&state, None, None, 96);
-    // 5 пунктов по 30, разделитель 1 + 2×4, поля 4 + 4, тень 24 с каждой стороны
-    assert_eq!(plain.height, 5 * 30 + 9 + 8 + 2 * 24);
+    // 6 пунктов по 30, разделитель 1 + 2×4, поля 4 + 4, тень 24 с каждой стороны
+    assert_eq!(plain.height, 6 * 30 + 9 + 8 + 2 * 24);
     assert!(plain.width >= 220 + 2 * 24);
 
     let m = 24usize;
@@ -244,9 +157,9 @@ fn pill_sizes_follow_content_and_scale() {
     let b = overlay::render(&frame(&rec, &l, &[], 192));
     assert_eq!(b.height, 88 + 2 * overlay::margin(192) as usize);
 
-    // короткое сообщение не сузилось вместе с записью
+    // короткое сообщение — тоже по тексту, без пустого хвоста
     let short = OverlayState::Message("Скопировано".into());
-    assert!(overlay::pill_size(&frame(&short, &l, &[], 96)).0 >= 220);
+    assert!(overlay::pill_size(&frame(&short, &l, &[], 96)).0 < 220);
 
     // пилюля тёмная surface, тень вокруг мягкая и не закрывает окно
     let middle = a.height / 2;
@@ -484,4 +397,36 @@ fn icon_screens() {
     }
     save("icons-strip-dark.png", &strip, theme::BG, 4);
     save("icons-strip-light.png", &strip, theme::INK, 4);
+}
+
+#[test]
+fn text_pills_hug_their_text_and_stay_centered() {
+    let l = levels();
+    for state in [
+        OverlayState::Processing,
+        OverlayState::Loading,
+        OverlayState::Message("Скопировано, Ctrl+V".into()),
+    ] {
+        for dpi in [96, 144, 192] {
+            let f = frame(&state, &l, &[], dpi);
+            let (width, height) = overlay::pill_size(&f);
+            let image = overlay::render(&f);
+            let m = overlay::margin(dpi);
+            // столбцы, где есть значок или текст (заметно светлее подложки)
+            let inked: Vec<i32> = (m + 3..m + width - 3)
+                .filter(|&x| {
+                    (m + height / 4..m + height * 3 / 4).any(|y| {
+                        let p = image.pixel(x as usize, y as usize);
+                        p.r.max(p.g).max(p.b) > theme::SURFACE.r + 40
+                    })
+                })
+                .collect();
+            let left = inked[0] - m;
+            let right = m + width - 1 - inked[inked.len() - 1];
+            assert!(
+                (left - right).abs() <= 4 * dpi / 96,
+                "{state:?} {dpi}: слева {left}, справа {right}, ширина {width}"
+            );
+        }
+    }
 }

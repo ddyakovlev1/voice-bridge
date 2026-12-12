@@ -23,31 +23,31 @@
 
 **Voice Bridge** is a small Windows tray app for dictating into any text field: editor, chat, browser, terminal. No cloud, no subscription, no graphics card. While you hold the hotkey, it records from the microphone. When you release it, the speech is recognized by the **GigaAM-v4** model right on your computer, cleaned of filler sounds and repeats, and typed where the cursor is.
 
-> **Languages:** Voice Bridge recognizes **Russian and English** speech. Its interface is in Russian, and the removal of filler words works for Russian.
+> **Languages:** Voice Bridge recognizes **Russian and English** speech, and its interface is available in both. The removal of filler words works for Russian. The interface starts in Russian: open the tray menu and choose **Язык (Language) → English**.
 
 Your voice is never sent anywhere. The app itself contains no network code: you need the internet only once, to download the model and ONNX Runtime.
 
 ## What it looks like
 
 <p align="center">
-  <img src="docs/assets/tray-menu.png" alt="Tray menu with the microphone submenu" width="600">
+  <img src="docs/assets/tray-menu-en.png" alt="Tray menu with the microphone submenu" width="600">
 </p>
 
-<p align="center"><sub>Tray menu: hotkey, microphone, memory mode and start with Windows.</sub></p>
+<p align="center"><sub>Tray menu: hotkey, microphone, memory mode, start with Windows and language.</sub></p>
 
 | Recording | Recognizing | Text in clipboard |
 |:---:|:---:|:---:|
-| <img src="docs/assets/pill-recording.png" alt="Recording indicator" width="163"> | <img src="docs/assets/pill-processing.png" alt="Recognition indicator" width="281"> | <img src="docs/assets/pill-copied.png" alt="Text copied to clipboard" width="281"> |
-| Microphone level | “Recognizing…” | When typing is not possible |
+| <img src="docs/assets/pill-recording.png" alt="Recording indicator" width="163"> | <img src="docs/assets/pill-processing-en.png" alt="Recognition indicator" width="201"> | <img src="docs/assets/pill-copied-en.png" alt="Text copied to clipboard" width="206"> |
+| Microphone level | “Recognizing…” | Nowhere to type: text is in the clipboard |
 
 ## Features
 
 - **Hold to talk, not toggle.** Hold a key, a key combination, a mouse button or the wheel, speak, release. Side mouse buttons start recording immediately. A single typing key or the left, right or middle mouse button has a short delay, so that normal typing, clicking and dragging keep working.
 - **Recognition entirely on the CPU.** GigaAM-v4 e2e RNN-T in int8: Russian and English text with punctuation and capitals, about 0.34–0.46 s for a 9 s phrase (i5-12450H).
 - **Cleanup without a second neural network.** Rules remove hesitation sounds, filler words and repeats, and fix commas, spaces and capitalization. The meaning is not rewritten.
-- **Types into any field.** Unicode via `SendInput`, so emoji and Cyrillic survive. A space follows the text, so you can dictate the next phrase right away. If the window runs as administrator or input is blocked, the text goes to the clipboard.
+- **Types into any field.** Unicode via `SendInput`, so emoji and Cyrillic survive. A space follows the text, so you can dictate the next phrase right away. If no text field has focus (on the desktop, for example), the window runs as administrator or input is blocked, the text goes to the clipboard and a “Copied, Ctrl+V” pill appears.
 - **Custom menu and indicator.** Dark theme, own windows, DPI-aware. Animations are turned off together with Windows animations.
-- **Settings in the tray.** Hotkey, microphone, start with Windows and memory mode.
+- **Settings in the tray.** Hotkey, microphone, start with Windows, memory mode and interface language.
 - **Memory mode.** “Keep the model loaded” gives a fast start and takes about 300 MB of RAM. “Unload when idle” leaves about 40 MB after 10 minutes without dictation.
 - **Command line.** `voice-bridge.exe --transcribe file.wav` recognizes a recording and prints the cleaned text.
 
@@ -100,11 +100,12 @@ If the file is deleted or damaged, the app does not crash: it uses the defaults 
 
 | Menu item | What it does |
 |---|---|
-| **Горячая клавиша…** (Hotkey) | Enters capture mode. Hold the keys or mouse buttons you want and release: everything held at the moment of the first release is remembered. `Esc` cancels. |
-| **Микрофон** (Microphone) | System default or any connected device. The list refreshes in the background, so the menu opens at once. If the chosen microphone is disconnected, the system one is used and the indicator says so. |
-| **Режим памяти** (Memory mode) | Keep the model loaded, or unload it after 10 idle minutes. |
-| **Запускать вместе с Windows** (Start with Windows) | Adds or removes an entry in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. |
-| **Выход** (Exit) | Closes the app. |
+| **Hotkey…** | Enters capture mode. Hold the keys or mouse buttons you want and release: everything held at the moment of the first release is remembered. `Esc` cancels. |
+| **Microphone** | System default or any connected device. The list refreshes in the background, so the menu opens at once. If the chosen microphone is disconnected, the system one is used and the indicator says so. |
+| **Memory mode** | Keep the model loaded, or unload it after 10 idle minutes. |
+| **Start with Windows** | Adds or removes an entry in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. |
+| **Language** | Russian or English interface, applied at once. |
+| **Exit** | Closes the app. |
 
 Settings are stored in `settings.json` next to the exe.
 
@@ -125,7 +126,7 @@ Get-Content out.txt
 3. **Recording** runs at 16 kHz mono. The model loads while you are still speaking.
 4. **GigaAM-v4** splits the recording at pauses, computes mel features, runs the encoder and a greedy RNN-T decoder.
 5. **Cleanup** removes hesitations and repeats and fixes punctuation.
-6. **Input** waits until all hotkey keys are released and types the text via Unicode `SendInput`. If that fails, the text goes to the clipboard.
+6. **Input** waits until all hotkey keys are released, asks UI Automation whether there is somewhere to type, and types the text via Unicode `SendInput`. Otherwise, or if typing fails, the text goes to the clipboard.
 
 More (in Russian): [architecture](docs/architecture.md), [decision records](docs/adr/), [glossary](CONTEXT.md).
 

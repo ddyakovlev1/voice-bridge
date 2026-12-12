@@ -28,6 +28,7 @@ use crate::autostart;
 use crate::config::Settings;
 use crate::hook::{Hook, HookEvent};
 use crate::hotkey::CaptureOutcome;
+use crate::lang::{self, tr};
 use crate::overlay::{Overlay, OverlayState};
 use crate::tray::{self, MenuState, Tray, TrayCommand, WM_TRAY};
 use worker::{Job, Report, Worker};
@@ -145,7 +146,10 @@ impl App {
                 self.timer(TIMER_LIMIT, audio::MAX_SECONDS as u32 * 1000);
                 if fell_back {
                     self.say(
-                        "Выбранный микрофон отключён — пишу с системного",
+                        tr(
+                            "Выбранный микрофон отключён — пишу с системного",
+                            "The selected microphone is disconnected — using the system one",
+                        ),
                         SHORT_MESSAGE_TIME,
                     );
                 } else {
@@ -208,7 +212,10 @@ impl App {
                         let name = hotkey.to_string();
                         self.settings.hotkey = hotkey.clone();
                         self.hook.set_hotkey(hotkey);
-                        self.say(format!("Горячая клавиша: {name}"), MESSAGE_TIME);
+                        self.say(
+                            format!("{}: {name}", tr("Горячая клавиша", "Hotkey")),
+                            MESSAGE_TIME,
+                        );
                         self.save();
                     }
                     CaptureOutcome::Cancelled => self.refresh(),
@@ -255,7 +262,13 @@ impl App {
 
     fn save(&mut self) {
         if let Err(error) = self.settings.save(&self.settings_path) {
-            self.say(format!("Настройки не сохранены: {error}"), MESSAGE_TIME);
+            self.say(
+                format!(
+                    "{}: {error}",
+                    tr("Настройки не сохранены", "Settings not saved")
+                ),
+                MESSAGE_TIME,
+            );
         }
     }
 
@@ -269,7 +282,13 @@ impl App {
             }
             TrayCommand::ToggleAutostart => {
                 if let Err(error) = autostart::set(!autostart::is_enabled()) {
-                    self.say(format!("Автозапуск не изменён: {error}"), MESSAGE_TIME);
+                    self.say(
+                        format!(
+                            "{}: {error}",
+                            tr("Автозапуск не изменён", "Autostart not changed")
+                        ),
+                        MESSAGE_TIME,
+                    );
                 }
             }
             TrayCommand::SetMemoryMode(mode) => {
@@ -279,6 +298,14 @@ impl App {
             }
             TrayCommand::SetMicrophone(microphone) => {
                 self.settings.microphone = microphone;
+                self.save();
+            }
+            TrayCommand::SetLanguage(language) => {
+                lang::set(language);
+                self.settings.language = language;
+                self.message = None;
+                self.tray.update();
+                self.refresh();
                 self.save();
             }
             TrayCommand::Exit => {
@@ -316,6 +343,7 @@ fn open_menu(window: HWND) {
             memory_mode: app.settings.memory_mode,
             microphone: app.settings.microphone.clone(),
             devices,
+            language: app.settings.language,
         };
         (state, app.devices.clone())
     });
@@ -434,18 +462,27 @@ pub fn run() -> ExitCode {
         .ok()
         .and_then(|exe| exe.parent().map(PathBuf::from))
     else {
-        return fatal("Не определена папка программы");
+        return fatal("Не определена папка программы / Program folder not found");
     };
     let settings_path = home.join("settings.json");
     let first_run = !settings_path.exists();
     let settings = Settings::load(&settings_path);
+    lang::set(settings.language);
 
     let Some(window) = create_window() else {
-        return fatal("Не создаётся окно программы");
+        return fatal(tr(
+            "Не создаётся окно программы",
+            "Cannot create the program window",
+        ));
     };
     let overlay = match Overlay::new() {
         Ok(overlay) => overlay,
-        Err(error) => return fatal(&format!("Не создаётся индикатор: {error}")),
+        Err(error) => {
+            return fatal(&format!(
+                "{}: {error}",
+                tr("Не создаётся индикатор", "Cannot create the indicator")
+            ));
+        }
     };
 
     let (sender, events) = mpsc::channel();
@@ -463,7 +500,15 @@ pub fn run() -> ExitCode {
     });
     let hook = match hook {
         Ok(hook) => hook,
-        Err(error) => return fatal(&format!("Не устанавливается перехват клавиш: {error}")),
+        Err(error) => {
+            return fatal(&format!(
+                "{}: {error}",
+                tr(
+                    "Не устанавливается перехват клавиш",
+                    "Cannot install the keyboard hook"
+                )
+            ));
+        }
     };
 
     let model_ready = Arc::new(AtomicBool::new(false));
@@ -504,13 +549,23 @@ pub fn run() -> ExitCode {
     if first_run {
         app.tray.notify(
             TITLE,
-            &format!("Зажмите «{}» и говорите", app.settings.hotkey),
+            &format!(
+                "{} «{}» {}",
+                tr("Зажмите", "Hold"),
+                app.settings.hotkey,
+                tr("и говорите", "and speak")
+            ),
         );
         app.save();
     }
     if let Err(error) = autostart::refresh() {
-        app.tray
-            .notify(TITLE, &format!("Путь автозапуска не обновлён: {error}"));
+        app.tray.notify(
+            TITLE,
+            &format!(
+                "{}: {error}",
+                tr("Путь автозапуска не обновлён", "Autostart path not updated")
+            ),
+        );
     }
     APP.set(Some(app));
     // события, пришедшие до того, как приложение собрано

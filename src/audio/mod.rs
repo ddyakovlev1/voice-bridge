@@ -10,6 +10,7 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample};
 
 use crate::asr::{SAMPLE_RATE, wav};
+use crate::lang::tr;
 
 /// Предел длины одной записи.
 pub const MAX_SECONDS: u64 = 300;
@@ -34,9 +35,18 @@ fn describe(error: impl fmt::Display) -> Error {
     let text = error.to_string();
     // E_ACCESSDENIED: доступ запрещён в параметрах конфиденциальности
     if text.contains("0x80070005") || text.contains("-2147024891") {
-        Error("Доступ к микрофону запрещён в параметрах Windows".into())
+        Error(
+            tr(
+                "Доступ к микрофону запрещён в параметрах Windows",
+                "Microphone access is denied in Windows settings",
+            )
+            .into(),
+        )
     } else {
-        Error(format!("Микрофон не открывается: {text}"))
+        Error(format!(
+            "{}: {text}",
+            tr("Микрофон не открывается", "Cannot open the microphone")
+        ))
     }
 }
 
@@ -127,7 +137,7 @@ fn open(name: Option<&str>, shared: Arc<Shared>) -> Result<(cpal::Stream, u32, b
     let fell_back = name.is_some() && chosen.is_none();
     let device = chosen
         .or_else(|| host.default_input_device())
-        .ok_or_else(|| Error("Микрофон не найден".into()))?;
+        .ok_or_else(|| Error(tr("Микрофон не найден", "Microphone not found").into()))?;
     let supported = device.default_input_config().map_err(describe)?;
     let config = supported.config();
     let stream = match supported.sample_format() {
@@ -136,7 +146,11 @@ fn open(name: Option<&str>, shared: Arc<Shared>) -> Result<(cpal::Stream, u32, b
         SampleFormat::U16 => build::<u16>(&device, &config, shared),
         SampleFormat::I32 => build::<i32>(&device, &config, shared),
         other => Err(Error(format!(
-            "Формат микрофона не поддерживается: {other}"
+            "{}: {other}",
+            tr(
+                "Формат микрофона не поддерживается",
+                "Unsupported microphone format"
+            )
         ))),
     }?;
     stream.play().map_err(describe)?;
@@ -162,9 +176,9 @@ impl Recorder {
                 let _ = ready.send(Err(error));
             }
         });
-        let (rate, fell_back) = opened
-            .recv()
-            .map_err(|_| Error("Микрофон не открывается".into()))??;
+        let (rate, fell_back) = opened.recv().map_err(|_| {
+            Error(tr("Микрофон не открывается", "Cannot open the microphone").into())
+        })??;
         Ok(Recorder {
             shared,
             stop,

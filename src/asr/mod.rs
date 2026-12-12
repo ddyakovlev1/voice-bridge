@@ -12,6 +12,8 @@ use std::path::Path;
 use ort::session::{Session, SessionInputValue};
 use ort::value::{DynValue, Tensor, TensorElementType};
 
+use crate::lang::tr;
+
 pub use runtime::init_runtime;
 
 pub const SAMPLE_RATE: u32 = 16_000;
@@ -45,7 +47,10 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {}
 
 fn model_error<R>(error: ort::Error<R>) -> Error {
-    Error::new(format!("ошибка ONNX Runtime: {error}"))
+    Error::new(format!(
+        "{}: {error}",
+        tr("ошибка ONNX Runtime", "ONNX Runtime error")
+    ))
 }
 
 struct Vocabulary {
@@ -56,7 +61,12 @@ struct Vocabulary {
 impl Vocabulary {
     /// Строки вида `<токен> <номер>`.
     fn parse(text: &str) -> Result<Self> {
-        let broken = || Error::new(format!("испорчен словарь модели {VOCAB_FILE}"));
+        let broken = || {
+            Error::new(format!(
+                "{} {VOCAB_FILE}",
+                tr("испорчен словарь модели", "corrupted model vocabulary")
+            ))
+        };
         let mut tokens = Vec::new();
         for line in text.lines().filter(|l| !l.is_empty()) {
             let (token, id) = line.rsplit_once(' ').ok_or_else(broken)?;
@@ -97,13 +107,22 @@ impl Engine {
         for file in [ENCODER_FILE, DECODER_FILE, JOINT_FILE, VOCAB_FILE] {
             if !model_dir.join(file).is_file() {
                 return Err(Error::new(format!(
-                    "не найден файл модели {}. Запустите setup.ps1",
-                    model_dir.join(file).display()
+                    "{} {}. {}",
+                    tr("не найден файл модели", "model file not found"),
+                    model_dir.join(file).display(),
+                    tr("Запустите setup.ps1", "Run setup.ps1")
                 )));
             }
         }
-        let vocabulary = fs::read_to_string(model_dir.join(VOCAB_FILE))
-            .map_err(|e| Error::new(format!("не прочитан словарь модели: {e}")))?;
+        let vocabulary = fs::read_to_string(model_dir.join(VOCAB_FILE)).map_err(|e| {
+            Error::new(format!(
+                "{}: {e}",
+                tr(
+                    "не прочитан словарь модели",
+                    "cannot read the model vocabulary"
+                )
+            ))
+        })?;
         Ok(Engine {
             vocabulary: Vocabulary::parse(&vocabulary)?,
             encoder: runtime::load_session(&model_dir.join(ENCODER_FILE))?,

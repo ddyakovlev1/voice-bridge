@@ -9,8 +9,8 @@
 
 - Установка модели и `onnxruntime.dll` в `dist\` (один раз): `powershell -ExecutionPolicy Bypass -File setup.ps1`
 - Сборка release, exe кладётся в `dist\`: `powershell -ExecutionPolicy Bypass -File build.ps1`
-- Полная проверка (67 тестов): `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test`
-- Один тестовый файл (есть `cleanup config hotkey icons screens theme transcribe windows`): `cargo test --test hotkey`
+- Полная проверка (76 тестов): `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test`
+- Один тестовый файл (есть `cleanup config focus hotkey icons language screens theme transcribe windows`): `cargo test --test hotkey`
 - Распознать wav (у exe нет консоли, вывод читается только так): `Start-Process -Wait -NoNewWindow -RedirectStandardOutput out.txt -FilePath .\dist\voice-bridge.exe -ArgumentList '--transcribe','файл.wav'`
 
 ## Где что
@@ -34,7 +34,7 @@
 - Хуки и синтетический ввод в чужие окна не проверять. Тесты `tests/windows.rs` управляют только своими окнами.
 - Запущенный `dist\voice-bridge.exe` блокирует копирование: `build.ps1` упадёт, пока программа в трее не закрыта.
 - `tests/screens/` — вывод `tests/screens.rs`, в git не коммитится; как и `dist/`, `target/`.
-- Тексты для пользователя по-русски, имена в коде по-английски; цвета в hex только в `src/theme` (тест `tests/theme.rs` это проверяет).
+- Тексты для пользователя — на двух языках через `lang::tr(русский, английский)`, имена в коде по-английски; цвета в hex только в `src/theme` (тест `tests/theme.rs` это проверяет).
 
 ## Как здесь работает Autopilot
 

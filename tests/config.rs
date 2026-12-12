@@ -2,6 +2,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use voice_bridge::config::{Hotkey, Input, MemoryMode, MouseButton, Settings};
+use voice_bridge::lang::Language;
 
 fn temp_file(name: &str) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("config-{name}"));
@@ -16,6 +17,7 @@ fn defaults() -> Settings {
         hotkey: Hotkey(vec![Input::Key(0xA3)]),
         memory_mode: MemoryMode::KeepLoaded,
         microphone: None,
+        language: Language::Ru,
     }
 }
 
@@ -35,6 +37,7 @@ fn saved_settings_are_loaded_back() {
         ]),
         memory_mode: MemoryMode::UnloadIdle,
         microphone: Some("Микрофон (USB \"Audio\")".to_string()),
+        language: Language::En,
     };
     settings.save(&path).unwrap();
     assert_eq!(Settings::load(&path), settings);

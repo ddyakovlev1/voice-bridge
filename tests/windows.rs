@@ -5,9 +5,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use voice_bridge::config::MemoryMode;
+use voice_bridge::inject::has_text_target;
 use voice_bridge::overlay::{Overlay, OverlayState};
 use voice_bridge::tray::{MenuState, TrayCommand, show_menu};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_DOWN, VK_RETURN, VK_RIGHT};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{SetFocus, VK_DOWN, VK_RETURN, VK_RIGHT};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 fn wide(text: &str) -> Vec<u16> {
@@ -84,6 +85,7 @@ fn state() -> MenuState {
         memory_mode: MemoryMode::KeepLoaded,
         microphone: None,
         devices: vec!["Гарнитура".into(), "Встроенный".into()],
+        language: voice_bridge::lang::Language::Ru,
     }
 }
 
@@ -117,4 +119,52 @@ fn menu_is_driven_by_keyboard_and_returns_command() {
     // Esc закрывает без выбора
     assert_eq!(drive(&[VK_DOWN, 0x1B]), None);
     assert_eq!(find("VoiceBridgeMenu"), 0, "окна меню уничтожены");
+}
+
+/// Настоящий запрос к системе на своих же полях. Если Windows не отдаёт
+/// тестовому окну передний план, проверять нечего.
+#[test]
+fn focused_control_of_own_window_is_recognised() {
+    let (class, edit, button) = (wide("STATIC"), wide("EDIT"), wide("BUTTON"));
+    // SAFETY: системные классы, строки с нулём; окна свои и уничтожаются в конце.
+    unsafe {
+        let make = |class: &[u16], style: u32, parent| {
+            CreateWindowExW(
+                0,
+                class.as_ptr(),
+                null_mut(),
+                style | WS_VISIBLE,
+                10,
+                10,
+                200,
+                100,
+                parent,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+            )
+        };
+        let top = make(&class, WS_POPUP, null_mut());
+        SetForegroundWindow(top);
+        for (name, child_class, style, expected) in [
+            ("поле", &edit, 0, true),
+            ("поле только для чтения", &edit, 0x0800, false),
+            ("кнопка", &button, 0, false),
+        ] {
+            let child = make(child_class, WS_CHILD | style, top);
+            SetFocus(child);
+            pump(Duration::from_millis(100));
+            if GetForegroundWindow() != top {
+                eprintln!("тестовое окно не на переднем плане — пропуск");
+                break;
+            }
+            let query = thread::spawn(has_text_target);
+            while !query.is_finished() {
+                pump(Duration::from_millis(10));
+            }
+            assert_eq!(query.join().unwrap(), expected, "{name}");
+            DestroyWindow(child);
+        }
+        DestroyWindow(top);
+    }
 }

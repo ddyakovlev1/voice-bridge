@@ -13,6 +13,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use crate::config::MemoryMode;
 use crate::icons;
+use crate::lang::{Language, tr};
 use crate::theme::{self, Canvas, Color};
 
 const ICON_SIZES: [usize; 5] = [16, 20, 24, 32, 48];
@@ -27,6 +28,7 @@ pub enum TrayCommand {
     ToggleAutostart,
     SetMemoryMode(MemoryMode),
     SetMicrophone(Option<String>),
+    SetLanguage(Language),
     Exit,
 }
 
@@ -37,6 +39,7 @@ pub struct MenuState {
     pub memory_mode: MemoryMode,
     pub microphone: Option<String>,
     pub devices: Vec<String>,
+    pub language: Language,
 }
 
 fn copy_into(target: &mut [u16], text: &str) {
@@ -141,7 +144,7 @@ impl Tray {
         data.uCallbackMessage = WM_TRAY;
         data.hIcon = if self.error { self.broken } else { self.normal };
         let tip = if self.error {
-            "Voice Bridge — ошибка"
+            tr("Voice Bridge — ошибка", "Voice Bridge — error")
         } else {
             "Voice Bridge"
         };
@@ -162,6 +165,11 @@ impl Tray {
 
     pub fn set_error(&mut self, error: bool) {
         self.error = error;
+        self.update();
+    }
+
+    /// Перерисовывает значок и подсказку, например после смены языка.
+    pub fn update(&self) {
         // SAFETY: структура заполнена.
         unsafe { Shell_NotifyIconW(NIM_MODIFY, &self.icon_data()) };
     }

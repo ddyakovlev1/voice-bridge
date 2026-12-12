@@ -6,6 +6,8 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::lang::Language;
+
 /// VK-код правого Ctrl — горячая клавиша по умолчанию.
 const VK_RCONTROL: u16 = 0xA3;
 
@@ -47,6 +49,8 @@ pub struct Settings {
     pub memory_mode: MemoryMode,
     /// `None` — системный микрофон по умолчанию.
     pub microphone: Option<String>,
+    /// Язык интерфейса.
+    pub language: Language,
 }
 
 impl Default for Settings {
@@ -55,6 +59,7 @@ impl Default for Settings {
             hotkey: Hotkey(vec![Input::Key(VK_RCONTROL)]),
             memory_mode: MemoryMode::default(),
             microphone: None,
+            language: Language::default(),
         }
     }
 }

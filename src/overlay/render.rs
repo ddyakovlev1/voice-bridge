@@ -2,6 +2,7 @@
 
 use super::OverlayState;
 use crate::icons::{self, Icon};
+use crate::lang::tr;
 use crate::theme::{self, Canvas, Color, Rect, TextStyle, measure_text};
 
 /// Столбиков громкости в записи: короткая история «сейчас», а не всей записи.
@@ -35,10 +36,18 @@ pub enum Tone {
 
 /// Сообщения приложения не несут признака; обычные известны по началу фразы.
 pub fn tone_of(text: &str) -> Tone {
-    let calm = text.starts_with("Горячая клавиша:")
-        || text.starts_with("Скопировано")
-        || text.starts_with("скопировано")
-        || text.starts_with("Выбранный микрофон отключён");
+    // оба языка: сообщение могли составить до переключения
+    let calm = [
+        "Горячая клавиша:",
+        "Скопировано",
+        "скопировано",
+        "Выбранный микрофон отключён",
+        "Hotkey:",
+        "Copied",
+        "The selected microphone is disconnected",
+    ]
+    .iter()
+    .any(|start| text.starts_with(start));
     if calm { Tone::Notice } else { Tone::Error }
 }
 
@@ -53,9 +62,9 @@ pub fn margin(dpi: i32) -> i32 {
 
 pub fn text_of(state: &OverlayState) -> &str {
     match state {
-        OverlayState::Processing => "Распознаю…",
-        OverlayState::Loading => "Загружаю модель…",
-        OverlayState::Capture => "Зажмите клавиши и отпустите",
+        OverlayState::Processing => tr("Распознаю…", "Recognizing…"),
+        OverlayState::Loading => tr("Загружаю модель…", "Loading model…"),
+        OverlayState::Capture => tr("Зажмите клавиши и отпустите", "Hold keys, then release"),
         OverlayState::Message(text) => text,
         OverlayState::Hidden | OverlayState::Recording { .. } => "",
     }
@@ -94,11 +103,11 @@ pub fn pill_size(frame: &Frame) -> (i32, i32) {
         }
     };
     let content = content + 2 * pad;
-    // запись — компактная, по содержимому; сообщения и захват держат общий минимум
-    let width = if matches!(frame.state, OverlayState::Recording { .. }) {
-        content.min(frame.max_width)
-    } else {
+    // по содержимому; только захват клавиш держит минимум, чтобы не прыгать
+    let width = if matches!(frame.state, OverlayState::Capture) {
         content.max(s(theme::PILL_MIN_WIDTH)).min(frame.max_width)
+    } else {
+        content.min(frame.max_width)
     };
     (width, height)
 }

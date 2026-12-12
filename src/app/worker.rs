@@ -11,6 +11,7 @@ use crate::asr::{self, Engine};
 use crate::cleanup;
 use crate::config::{Input, MemoryMode};
 use crate::inject::{self, InjectError};
+use crate::lang::tr;
 
 const IDLE_UNLOAD: Duration = Duration::from_secs(600);
 /// Дольше этого отпускания клавиш не ждём — текст уходит в буфер.
@@ -121,13 +122,19 @@ fn deliver(engine: &mut Engine, samples: &[f32], hotkey: &[Input]) -> Option<Str
     if text.is_empty() {
         return None;
     }
-    let typed = if wait_release(hotkey) {
-        inject::type_text(&text)
-    } else {
+    let typed = if !wait_release(hotkey) {
         Err(InjectError::Blocked)
+    } else if !inject::has_text_target() {
+        Err(InjectError::NoTarget)
+    } else {
+        inject::type_text(&text)
     };
     typed.err().map(|_| match inject::copy_to_clipboard(&text) {
-        Ok(()) => "Скопировано, Ctrl+V".to_string(),
-        Err(_) => "Не удалось ни напечатать, ни скопировать текст".to_string(),
+        Ok(()) => tr("Скопировано, Ctrl+V", "Copied, Ctrl+V").to_string(),
+        Err(_) => tr(
+            "Не удалось ни напечатать, ни скопировать текст",
+            "Could not type or copy the text",
+        )
+        .to_string(),
     })
 }

@@ -1,5 +1,9 @@
 //! Эмуляция ввода (`SendInput`) и запасной путь через буфер обмена.
 
+mod focus;
+
+pub use focus::{accepts_text, has_text_target};
+
 use std::io;
 use std::mem::size_of;
 use std::ptr::{null, null_mut};
@@ -39,6 +43,8 @@ pub enum InjectError {
     Elevated,
     /// Система приняла не все нажатия.
     Blocked,
+    /// В фокусе нет поля, куда можно печатать.
+    NoTarget,
 }
 
 fn keyboard(vk: u16, scan: u16, flags: u32) -> INPUT {
