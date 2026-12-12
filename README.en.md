@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/banner-en.png" alt="Voice Bridge — local Russian dictation for Windows" width="100%">
+  <img src="docs/assets/banner-en.png" alt="Voice Bridge — local dictation for Windows, Russian and English" width="100%">
 </p>
 
 <p align="center">
@@ -23,7 +23,7 @@
 
 **Voice Bridge** is a small Windows tray app for dictating into any text field: editor, chat, browser, terminal. No cloud, no subscription, no graphics card. While you hold the hotkey, it records from the microphone. When you release it, the speech is recognized by the **GigaAM-v4** model right on your computer, cleaned of filler sounds and repeats, and typed where the cursor is.
 
-> **Language:** Voice Bridge recognizes **Russian** speech, and its interface is in Russian.
+> **Languages:** Voice Bridge recognizes **Russian and English** speech. Its interface is in Russian, and the removal of filler words works for Russian.
 
 Your voice is never sent anywhere. The app itself contains no network code: you need the internet only once, to download the model and ONNX Runtime.
 
@@ -43,7 +43,7 @@ Your voice is never sent anywhere. The app itself contains no network code: you 
 ## Features
 
 - **Hold to talk, not toggle.** Hold a key, a key combination, a mouse button or the wheel, speak, release. Side mouse buttons start recording immediately. A single typing key or the left, right or middle mouse button has a short delay, so that normal typing, clicking and dragging keep working.
-- **Recognition entirely on the CPU.** GigaAM-v4 e2e RNN-T in int8: Russian text with punctuation and capitals, about 0.34–0.46 s for a 9 s phrase (i5-12450H).
+- **Recognition entirely on the CPU.** GigaAM-v4 e2e RNN-T in int8: Russian and English text with punctuation and capitals, about 0.34–0.46 s for a 9 s phrase (i5-12450H).
 - **Cleanup without a second neural network.** Rules remove hesitation sounds, filler words and repeats, and fix commas, spaces and capitalization. The meaning is not rewritten.
 - **Types into any field.** Unicode via `SendInput`, so emoji and Cyrillic survive. A space follows the text, so you can dictate the next phrase right away. If the window runs as administrator or input is blocked, the text goes to the clipboard.
 - **Custom menu and indicator.** Dark theme, own windows, DPI-aware. Animations are turned off together with Windows animations.
@@ -170,7 +170,7 @@ cargo test
 
 ## Limitations
 
-- **Russian only.** English words may come out in Cyrillic or with mistakes.
+- **Mixed speech.** English words inside a Russian phrase may come out in Cyrillic or with mistakes.
 - **Elevated windows.** Without administrator rights the app cannot see the hotkey there or type into them, so the text goes to the clipboard.
 - **Lost key release.** After UAC or locking the screen (`Win+L`) the hook may swallow input for up to 10 seconds.
 - **Long second dictation.** If a second recording lasts more than 30 seconds, the text of the first one may go to the clipboard.

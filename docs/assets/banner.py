@@ -25,7 +25,7 @@ TEXTS = {
         ("GigaAM-v4", "CPU, без видеокарты", "100% локально"),
     ),
     "en": (
-        "Local Russian dictation for Windows",
+        "Local dictation for Windows, Russian and English",
         "Hold a key — speak — release. The text is already in your field.",
         ("GigaAM-v4", "CPU only, no GPU", "100% local"),
     ),
