@@ -20,6 +20,7 @@ import io.github.ddyakovlev1.voicebridge.Settings
 import io.github.ddyakovlev1.voicebridge.audio.AudioRules
 import io.github.ddyakovlev1.voicebridge.audio.Recorder
 import io.github.ddyakovlev1.voicebridge.audio.StartResult
+import io.github.ddyakovlev1.voicebridge.audio.isDigitalSilence
 import io.github.ddyakovlev1.voicebridge.dictation.ButtonState
 import io.github.ddyakovlev1.voicebridge.dictation.Command
 import io.github.ddyakovlev1.voicebridge.dictation.DictationMachine
@@ -62,13 +63,20 @@ class DictationService : AccessibilityService(), RecognitionListener, SharedPref
     private var dragged = false
     private var recording = false
     private var injected: FloatArray? = null
+    private var injectedStart = StartResult.Ok
     private var state: ButtonState = ButtonState.Idle
+    private val queue = ArrayDeque<Command>()
+    private var executing = false
 
     private val tickRunnable = Runnable { tick() }
     private val gestureTick = Runnable { runGestures(gestures.tick(now())) }
     private val levelTick = object : Runnable {
         override fun run() {
             if (!recording) return
+            if (injected == null && recorder.readFailed()) {
+                micLost()
+                return
+            }
             button?.pushLevel(recorder.level())
             handler.postDelayed(this, LEVEL_INTERVAL_MS)
         }
@@ -178,8 +186,21 @@ class DictationService : AccessibilityService(), RecognitionListener, SharedPref
 
     private fun now() = SystemClock.uptimeMillis()
 
+    /**
+     * Команды, порождённые во время исполнения (ответ машины на то, что только что сделала служба),
+     * встают в очередь за текущим списком: иначе их `Render` обгонит `Render` из того же списка и
+     * на кнопке останется устаревшая картинка.
+     */
     private fun exec(commands: List<Command>) {
-        for (command in commands) execute(command)
+        queue.addAll(commands)
+        if (executing) return
+        executing = true
+        try {
+            while (queue.isNotEmpty()) execute(queue.removeFirst())
+        } finally {
+            executing = false
+            queue.clear()
+        }
         scheduleTick()
     }
 
@@ -198,11 +219,8 @@ class DictationService : AccessibilityService(), RecognitionListener, SharedPref
     private fun startRecording() {
         button?.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
         worker.preload()
-        if (injected != null) {
-            beginRecordingUi()
-            return
-        }
-        when (recorder.start()) {
+        val started = if (injected != null) injectedStart else recorder.start()
+        when (started) {
             StartResult.Ok -> beginRecordingUi()
             StartResult.NoPermission -> exec(
                 machine.recordingFailed(
@@ -214,6 +232,17 @@ class DictationService : AccessibilityService(), RecognitionListener, SharedPref
                 machine.recordingFailed(Lang.tr("Микрофон занят", "The microphone is busy"), now()),
             )
         }
+    }
+
+    /** Микрофон отвалился посреди записи: запись брошена, человеку сказано. */
+    private fun micLost() {
+        stopRecording(cancel = true)
+        exec(
+            machine.recordingFailed(
+                Lang.tr("Микрофон перестал записывать", "The microphone stopped recording"),
+                now(),
+            ),
+        )
     }
 
     private fun beginRecordingUi() {
@@ -244,7 +273,23 @@ class DictationService : AccessibilityService(), RecognitionListener, SharedPref
             stopRecording(cancel = false) ?: FloatArray(0)
         }
         val millis = samples.size * 1000L / SAMPLE_RATE
-        if (millis < AudioRules.MIN_RECORDING_MS || !AudioRules.hasSound(samples)) {
+        if (millis < AudioRules.MIN_RECORDING_MS) {
+            exec(machine.discarded(command.jobId))
+            return
+        }
+        if (isDigitalSilence(samples)) {
+            // ни одна ошибка не молчит: микрофон есть, но отдаёт одни нули
+            exec(machine.discarded(command.jobId))
+            exec(
+                machine.showMessage(
+                    Lang.tr("Микрофон не слышит", "Microphone hears nothing"),
+                    isError = true,
+                    t = now(),
+                ),
+            )
+            return
+        }
+        if (!AudioRules.hasSound(samples)) {
             exec(machine.discarded(command.jobId))
             return
         }
@@ -293,21 +338,25 @@ class DictationService : AccessibilityService(), RecognitionListener, SharedPref
     // ---- ответы рабочей нити ---------------------------------------------------------------
 
     override fun onLoading() {
+        if (instance !== this) return
         exec(machine.modelLoading())
     }
 
     override fun onLoaded(error: String?) {
+        if (instance !== this) return
         val out = machine.modelLoaded()
         exec(out)
         if (error != null) exec(machine.showMessage(error, true, now()))
     }
 
     override fun onRecognized(jobId: Long, text: String) {
+        if (instance !== this) return
         val cleaned = Cleanup.forInsertion(Cleanup.clean(text))
         exec(if (cleaned.isBlank()) machine.discarded(jobId) else machine.recognized(jobId, cleaned, now()))
     }
 
     override fun onFailed(jobId: Long, message: String) {
+        if (instance !== this) return
         exec(machine.failed(jobId, message, now()))
     }
 
@@ -500,12 +549,17 @@ class DictationService : AccessibilityService(), RecognitionListener, SharedPref
      * Подаёт [samples] вместо записи, как будто кнопку подержали и отпустили. Вызывается только
      * отладочным приёмником; без поля в фокусе машина ничего не сделает.
      */
-    fun dictateSamples(samples: FloatArray) {
+    fun dictateSamples(samples: FloatArray, start: StartResult = StartResult.Ok) {
         injected = samples
+        injectedStart = start
         exec(machine.gesture(Gesture.HoldStart, now()))
         exec(machine.gesture(Gesture.HoldEnd, now()))
         injected = null
+        injectedStart = StartResult.Ok
     }
+
+    /** Для проверок: исполняет готовый список команд так, как исполнил бы ответ машины. */
+    internal fun runCommandsForTest(commands: List<Command>) = exec(commands)
 
     /** Центр кнопки на экране; `null`, если кнопки нет. */
     fun buttonCenter(): Point? {

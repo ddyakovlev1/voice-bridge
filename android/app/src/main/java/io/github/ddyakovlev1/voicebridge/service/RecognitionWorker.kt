@@ -53,7 +53,7 @@ class RecognitionWorker(
     private val queue = LinkedBlockingQueue<Task>()
     private var recognizer: Recognizer? = null // только рабочая нить
     private var lastUsedAt = 0L
-    private val thread = Thread(::loop, "voice-bridge-recognizer")
+    private val thread = Thread(::loop, "voice-bridge-recognizer").also { it.isDaemon = true }
 
     @Volatile
     var isLoaded = false
@@ -87,10 +87,16 @@ class RecognitionWorker(
     /** Переключатель выгрузки изменился: нить пересчитает ожидание. */
     fun refreshUnloadSetting() = queue.put(Task.Wake)
 
+    /**
+     * Просит нить закончить: она закроет модель, как только дойдёт до этого задания. Не ждёт —
+     * зовётся из главной нити службы, а распознавание может идти минутами.
+     */
     fun shutdown() {
         queue.put(Task.Stop)
-        thread.join(3000)
     }
+
+    /** Ждёт конца нити не дольше [timeoutMs] (для проверок). */
+    fun join(timeoutMs: Long) = thread.join(timeoutMs)
 
     private fun loop() {
         lastUsedAt = System.nanoTime()
@@ -138,11 +144,12 @@ class RecognitionWorker(
             post(Runnable { listener.onRecognized(task.jobId, text) })
         } catch (e: AsrException) {
             post(Runnable { listener.onFailed(task.jobId, e.message ?: recognitionFailedMessage()) })
-        } catch (e: Exception) {
-            post(Runnable { listener.onFailed(task.jobId, recognitionFailedMessage()) })
         } catch (e: OutOfMemoryError) {
             // телефону не хватило памяти на разбор записи: модель оставляем, запись пропадает
             post(Runnable { listener.onFailed(task.jobId, memoryMessage()) })
+        } catch (e: Throwable) {
+            // любая другая беда (в том числе Error) не должна убить нить: следующая запись жива
+            post(Runnable { listener.onFailed(task.jobId, recognitionFailedMessage()) })
         }
         lastUsedAt = System.nanoTime()
     }
@@ -157,10 +164,11 @@ class RecognitionWorker(
             isLoaded = true
         } catch (e: AsrException) {
             error = e.message ?: loadFailedMessage()
-        } catch (e: Exception) {
-            error = loadFailedMessage()
         } catch (e: OutOfMemoryError) {
             error = memoryMessage()
+        } catch (e: Throwable) {
+            // например UnsatisfiedLinkError, если нативная библиотека не нашлась
+            error = loadFailedMessage()
         }
         post(Runnable { listener.onLoaded(error) })
         return error
@@ -180,7 +188,7 @@ class RecognitionWorker(
         isLoaded = false
         try {
             current.close()
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             // закрывать больше нечем
         }
     }

@@ -28,6 +28,9 @@ class Recorder(private val context: Context) {
     @Volatile
     private var running = false
 
+    @Volatile
+    private var failed = false
+
     fun start(): StartResult {
         if (running) return StartResult.Busy
         if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
@@ -76,11 +79,18 @@ class Recorder(private val context: Context) {
         }
         synchronized(lock) { count = 0 }
         level = 0f
+        failed = false
         record = audio
         running = true
-        thread = Thread({ readLoop(audio) }, "voice-bridge-recorder").also { it.start() }
+        thread = Thread(
+            { readLoop { chunk -> audio.read(chunk, 0, chunk.size, AudioRecord.READ_BLOCKING) } },
+            "voice-bridge-recorder",
+        ).also { it.start() }
         return StartResult.Ok
     }
+
+    /** Чтение с микрофона оборвалось с ошибкой, пока запись шла. */
+    fun readFailed(): Boolean = failed
 
     /** Громкость последнего окна, 0..1. */
     fun level(): Float = level
@@ -115,12 +125,23 @@ class Recorder(private val context: Context) {
         audio.release()
     }
 
-    private fun readLoop(audio: AudioRecord) {
+    /** Для проверок: гонит цикл чтения по [read] вместо микрофона, как после `start()`. */
+    internal fun pumpForTest(read: (FloatArray) -> Int) {
+        running = true
+        failed = false
+        readLoop(read)
+    }
+
+    private fun readLoop(read: (FloatArray) -> Int) {
         val chunk = FloatArray(WINDOW)
         val limit = SAMPLE_RATE * AudioRules.MAX_SECONDS
         while (running) {
-            val n = audio.read(chunk, 0, chunk.size, AudioRecord.READ_BLOCKING)
-            if (n <= 0) break
+            val n = read(chunk)
+            if (n <= 0) {
+                // нуль или ошибка: если запись не просили остановить, микрофон отвалился
+                if (running) failed = true
+                break
+            }
             level = AudioRules.level(if (n == chunk.size) chunk else chunk.copyOf(n))
             synchronized(lock) {
                 if (count + n > samples.size && samples.size < limit) {
@@ -142,3 +163,6 @@ class Recorder(private val context: Context) {
         const val WINDOW = SAMPLE_RATE / 20
     }
 }
+
+/** Все отсчёты ровно 0.0: микрофон «включён», но звука системе не отдаёт. */
+fun isDigitalSilence(samples: FloatArray): Boolean = samples.isNotEmpty() && samples.all { it == 0f }

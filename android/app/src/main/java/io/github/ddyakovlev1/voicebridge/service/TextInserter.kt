@@ -1,9 +1,12 @@
 package io.github.ddyakovlev1.voicebridge.service
 
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
+import android.os.Build
 import android.os.Bundle
+import android.os.PersistableBundle
 import android.view.accessibility.AccessibilityNodeInfo
 
 /** Чем кончилась вставка. */
@@ -71,7 +74,14 @@ object TextInserter {
     /** Кладёт текст в буфер обмена; `false`, если система отказала. */
     fun copy(context: Context, text: String): Boolean = try {
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        clipboard.setPrimaryClip(ClipData.newPlainText("Voice Bridge", text))
+        val clip = ClipData.newPlainText("Voice Bridge", text)
+        if (Build.VERSION.SDK_INT >= 33) {
+            // продиктованное — личное: система не показывает его в подсказке буфера обмена
+            clip.description.extras = PersistableBundle().apply {
+                putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+            }
+        }
+        clipboard.setPrimaryClip(clip)
         true
     } catch (e: RuntimeException) {
         false

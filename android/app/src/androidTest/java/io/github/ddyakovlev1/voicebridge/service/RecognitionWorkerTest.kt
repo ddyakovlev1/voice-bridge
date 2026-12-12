@@ -43,6 +43,7 @@ class RecognitionWorkerTest {
     @After
     fun stop() {
         worker?.shutdown()
+        worker?.join(5_000)
     }
 
     private fun worker(listener: RecognitionListener, idleMs: Long, factory: () -> Recognizer): RecognitionWorker =
@@ -127,5 +128,64 @@ class RecognitionWorkerTest {
         assertEquals("failed:1:нет модели", listener.events.first { it.startsWith("failed:1") })
         assertEquals("failed:2:нет модели", listener.events.first { it.startsWith("failed:2") })
         assertFalse(w.isLoaded)
+    }
+    @Test
+    fun aLoadingErrorThatIsNotAnExceptionDoesNotKillTheThread() {
+        val attempts = AtomicInteger()
+        val listener = Recorded().also { it.expect = 2 }
+        val w = worker(listener, 60_000) {
+            // как при отсутствии нативной библиотеки onnxruntime
+            if (attempts.incrementAndGet() == 1) throw UnsatisfiedLinkError("libonnxruntime.so") else Fake(1)
+        }
+        w.submit(1, FloatArray(5))
+        w.submit(2, FloatArray(7))
+        assertTrue(listener.latch.await(10, TimeUnit.SECONDS))
+        assertTrue(listener.events.toString(), listener.events.any { it.startsWith("failed:1:") })
+        assertEquals("done:2:text-7", listener.events.last())
+    }
+
+    @Test
+    fun aRecognitionErrorThatIsNotAnExceptionDoesNotKillTheThread() {
+        val listener = Recorded().also { it.expect = 2 }
+        val w = worker(listener, 60_000) {
+            object : Recognizer {
+                override fun transcribe(samples: FloatArray): String {
+                    if (samples.size == 5) throw StackOverflowError()
+                    return "text-${samples.size}"
+                }
+
+                override fun close() {}
+            }
+        }
+        w.submit(1, FloatArray(5))
+        w.submit(2, FloatArray(7))
+        assertTrue(listener.latch.await(10, TimeUnit.SECONDS))
+        assertTrue(listener.events.toString(), listener.events.any { it.startsWith("failed:1:") })
+        assertEquals("done:2:text-7", listener.events.last())
+    }
+
+    @Test
+    fun shutdownDoesNotWaitForARecognitionInProgress() {
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val listener = Recorded().also { it.expect = 1 }
+        val w = worker(listener, 60_000) {
+            object : Recognizer {
+                override fun transcribe(samples: FloatArray): String {
+                    started.countDown()
+                    release.await(30, TimeUnit.SECONDS)
+                    return "late"
+                }
+
+                override fun close() {}
+            }
+        }
+        w.submit(1, FloatArray(5))
+        assertTrue(started.await(10, TimeUnit.SECONDS))
+        val begin = System.nanoTime()
+        w.shutdown() // главная нить службы зовёт это при выключении
+        val tookMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - begin)
+        release.countDown()
+        assertTrue("shutdown ждал $tookMs мс", tookMs < 500)
     }
 }
