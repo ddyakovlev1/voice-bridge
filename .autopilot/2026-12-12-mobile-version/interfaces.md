@@ -72,3 +72,31 @@
 ## Что построили таски
 
 (дописывается по мере сдачи тасков)
+
+### 01 — Android-проект и распознавание (сдан)
+- `asr`: `MelFeatures` (SAMPLE_RATE, N_MELS, `compute` → `[64][frames]`), `Chunks.split`, `ModelSource` (direct ByteBuffer; `vocab()` — сырые строки «token id»), `ModelFiles` (имена файлов), `FileModelSource(dir)`, `AsrException(message, cause?)`, `Engine.load(source)` / `transcribe(FloatArray): String` / `close()`.
+- `asr.ApkModelSource(context)` — лежит в `asr`, не в `service` (так и оставляем).
+- `text.Cleanup.clean / forInsertion`; `lang.Language`, `Lang.current`, `Lang.tr`.
+- `audio.AudioRules`: `MIN_RECORDING_MS = 300L`, `MAX_SECONDS = 300`, `hasSound`, `level`.
+- `ui.Theme`: ARGB Int токены, `SPACE_*`, `RADIUS_*`, `DURATION_*` (Long), `EASE_*`, `BARS`, `BAR_*`, `ICON_SIZE`, `TEXT_SIZE_*`.
+- В манифесте временная `StubActivity` (корневой пакет) — таск 03 заменяет её на `ui.SettingsActivity` и удаляет `StubActivity.kt`; службы в манифесте ещё нет.
+- INTERNET и ACCESS_NETWORK_STATE от onnxruntime-android сняты `tools:node="remove"` — не возвращать.
+- JVM-тесты идут на копии JDK в `app/build/test-jdk` с системным VC runtime (Oracle JDK 17 падает с ORT 1.32) — Windows-only.
+- AGP 8.9.2, Gradle 8.13, Kotlin 2.1.20; `local.properties` пишет `settings.gradle.kts`. `versionName 1.1.0`, `versionCode 1`. Тесты гоняются в debug и release (96 = 48×2).
+
+### 02 — Логика кнопки (сдан) — заменяет описание `….dictation`, `ButtonPosition`, `Settings` выше
+- `GestureController(touchSlopPx, buttonDiameterPx)`: `down(x, y, t, centerX = x, centerY = y)`, `move`, `up`, `tick`, `cancel(t)`, `deadline(): Long?`; `HOLD_DELAY_MS = 300`, `CANCEL_DISTANCE_FACTOR = 1.5`. Возвращают `List<Gesture>`; координаты экранные (rawX/rawY). Службе нужно планировать `tick` по `deadline()`.
+- `DictationMachine(mode, confirmTimeoutMs = 10_000)`: `fieldFocused(Long?)`, `gesture(g, t)`, `modelLoading()`, `modelLoaded()`, `recognized(jobId, text, t)`, `discarded(jobId)` (тишина/короткая запись), `failed(jobId, msg, t)`, `recordingFailed(msg, t)` (нет микрофона), `showMessage(text, isError, t)` (например «Скопировано»), `recordingLimit(t)`, `tick(t)`, `setMode(mode)`, `deadline(): Long?`; `MESSAGE_MS = 3000`. Возвращают `List<Command>`. **Служба обязана вызывать `modelLoaded`, `discarded`, `failed`, `recordingFailed`, иначе кнопка зависнет в Loading/Processing.**
+- `Command.StopAndRecognize(jobId: Long, fieldId: Long)`, `Insert(fieldId: Long?, text)` (null — буфер обмена); `ButtonState.Recording(level: Float = 0f)`; `Render` только при смене картинки. Вставка по галочке — только в то же поле; `Message` приоритетнее Loading/Processing.
+- `KeyValueStore` (contains/getString/getBoolean/getInt/put*), `PreferencesStore(prefs)` — адаптер над SharedPreferences, `FILE_NAME = "voice_bridge"`; `class Settings(store)`: `insertMode`, `language`, `unloadIdle` (CONFIRM, RU, true).
+- `ui.ButtonPoint(x, y)`; `ButtonPosition.load(store, screenW, screenH, buttonSize)`, `save(store, p)`, `clamp(...)`; ключи `buttonX/buttonY`.
+- Тестовый `MemoryStore` в `app/src/test/.../MemoryStore.kt`.
+
+### 03 — Служба, кнопка, экран (сдан)
+- `audio.Recorder(context)`: `start(): StartResult{Ok, NoPermission, Busy}`, `level()`, `finish()`, `cancel()`.
+- `service.TextInserter.insert(context, node, text): InsertResult{Inserted, Pasted, Copied, Failed}`, `TextInserter.copy(context, text)`; `TextComposer.compose(current, selStart, selEnd, insert): Composed(text, cursor)`.
+- `service.Recognizer` (интерфейс над Engine), `RecognitionListener{onLoading, onLoaded(error?), onRecognized, onFailed}`, `RecognitionWorker(context, listener, unloadIdle)`: `start/preload/submit/refreshUnloadSetting/shutdown`, `isLoaded`, `unloadCount`.
+- `service.DictationService.instance`, `buttonState`, `dictateSamples(FloatArray)`, `buttonCenter()`; окно кнопки с `FLAG_LAYOUT_IN_SCREEN`.
+- `ui.FloatingButtonView`, `ui.LabelView`, `ui.SettingsActivity` (лаунчер). Отладка: `DebugDictateReceiver` (`--es wav путь`), `TestFieldActivity` (extra `password`).
+- `-PwithX86` — необязательное свойство Gradle: release с x86_64 для эмулятора; выпуск по умолчанию — только arm64.
+- Эмулятор: cmdline-tools, образ `android-34 google_apis x86_64`, AVD `vb_test`. Инструментальные тесты — 14 (`connectedDebugAndroidTest`).

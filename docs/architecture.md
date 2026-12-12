@@ -48,4 +48,44 @@
 
 ## Решения
 
-`docs/adr/`: 0001 модель на CPU, 0002 отдельная `onnxruntime.dll`, 0003 `ort` без `load-dynamic`, 0004 ввод через Unicode `SendInput`, 0005 очистка правилами, 0006 собственная отрисовка меню и индикатора.
+`docs/adr/`: 0001 модель на CPU, 0002 отдельная `onnxruntime.dll`, 0003 `ort` без `load-dynamic`, 0004 ввод через Unicode `SendInput`, 0005 очистка правилами, 0006 собственная отрисовка меню и индикатора; Android: 0007 Kotlin, 0008 кнопка в окне службы специальных возможностей, 0009 модель в APK без сжатия и без интернета, 0010 жест и состояния — чистые автоматы, 0011 вставка через `ACTION_SET_TEXT` с запасными путями.
+
+## Android
+
+Отдельный Gradle-проект `android/` (модуль `:app`, Kotlin, обычные View, без Compose), пакет `io.github.ddyakovlev1.voicebridge`; программа для ПК не затронута. Решения — `docs/adr/0007`–`0011`. Распознавание, очистка, язык и цвета — повтор кода для ПК на Kotlin, числа и правила те же (`src/asr`, `src/cleanup.rs`, `src/theme`).
+
+### Потоки
+
+| Нить | Что делает | Как говорит с остальными |
+|---|---|---|
+| Главная | `DictationService`: события доступности, касания кнопки, таймеры (`Handler`), запись, вставка | исполняет `Command` машины; ответы рабочей нити приходят в неё же |
+| Распознавание (`RecognitionWorker`, `voice-bridge-recognizer`) | владеет `Engine`, загрузка по `preload()`, выгрузка через 10 мин простоя, если включено | очередь заданий; ответы через `RecognitionListener` в главной нити, в порядке заданий |
+| Запись (`Recorder`) | `AudioRecord` 16 кГц моно | `level()` читается по таймеру главной нити, `finish()` отдаёт `FloatArray` |
+
+### Поток данных диктовки
+
+1. Фокус: `DictationService.recheckFocus` (события `TYPE_VIEW_FOCUSED`/`WINDOWS_CHANGED`/`WINDOW_STATE_CHANGED` и опрос раз в 1,5 с, пока кнопка на экране) ищет редактируемое поле не-пароль; `fieldId` -> `DictationMachine.fieldFocused`; машина отвечает `Show`/`Hide`.
+2. Касание: `FloatingButtonView` (окно `TYPE_ACCESSIBILITY_OVERLAY`) -> `GestureController` (`down/move/up/tick`) -> `Gesture` (`DragBy`, `HoldStart`, `HoldEnd`, `HoldCancel`, `Tap`) -> `DictationMachine.gesture`. Удержание начинается через 300 мс; увод пальца дальше 1,5 диаметра кнопки отменяет.
+3. Запись: `HoldStart` -> `StartRecording`: служба шлёт `worker.preload()` (модель грузится, пока человек говорит) и открывает `Recorder`. `HoldEnd` -> `StopAndRecognize(jobId, fieldId)` -> `finish()`. Короче `AudioRules.MIN_RECORDING_MS`, без звука или цифровая тишина — `machine.discarded`; предел — `AudioRules.MAX_SECONDS` (`recordingLimit`).
+4. Распознавание: `worker.submit(jobId, samples)` -> `Engine.transcribe`: `Chunks.split` -> `MelFeatures` -> энкодер -> жадный RNN-T -> словарь -> сырой текст.
+5. Очистка: служба в `onRecognized` применяет `Cleanup.clean` и `Cleanup.forInsertion`; пустой результат — `discarded`, иначе `machine.recognized(jobId, text, t)`.
+6. Режим `CONFIRM`: кнопка показывает текст с галочкой (10 с), вставка по нажатию и только в то же поле; `DIRECT` вставляет сразу. Результат для другого поля: в `CONFIRM` сбрасывается, в `DIRECT` идёт в буфер обмена (`Insert(fieldId = null)`).
+7. Вставка: `Command.Insert` -> `TextInserter.insert`: `ACTION_SET_TEXT` с текстом, собранным `TextComposer` (учитывает выделение и подсказку) -> `ACTION_PASTE` через буфер -> только буфер обмена (`InsertResult.Copied`, сообщение «Скопировано, вставьте вручную»).
+
+Отладочный вход (только debug): `DebugDictateReceiver` -> `DictationService.dictateSamples` подставляет wav вместо `Recorder` и проходит шаги 2–7 как настоящее удержание.
+
+### Границы модулей
+
+- `asr`, `text`, `lang`, `dictation`, `audio.AudioRules`, `Settings`/`KeyValueStore`, `ui.Theme`, `ui.ButtonPosition` — без `android.*`, время параметром; идут в JVM-тестах. `asr` — единственный, кто знает про ONNX Runtime; `ApkModelSource` лежит там же.
+- `dictation` — чистые автоматы: `GestureController` (жест) и `DictationMachine` (состояния кнопки); выход — `List<Command>`, исполняет только служба.
+- `service` — единственный, кто знает про `AccessibilityNodeInfo`, окна кнопки и буфер обмена; `ui` рисует (`FloatingButtonView`, `LabelView`) и держит экран настроек (`SettingsActivity`).
+- `src/debug` — приёмник wav и `TestFieldActivity`; в release не попадает.
+
+### Соглашения
+
+- Команды машины исполняются очередью (`exec`), не рекурсивно: иначе `Render` из ответа обгонит `Render` из того же списка.
+- Служба обязана отвечать машине (`modelLoaded`, `discarded`, `failed`, `recordingFailed`): иначе кнопка зависнет в Loading/Processing.
+- Тексты — `Lang.tr(русский, английский)`; цвета в hex только в `ui/Theme.kt` (`ThemeTest`).
+- Сети у приложения нет: `INTERNET` снят из манифеста. Модель лежит в APK без сжатия и отображается в память из файла (`ApkModelSource`, запасной путь — копия в `noBackupFilesDir/model`).
+- Настройки — `SharedPreferences` `voice_bridge` (`insertMode`, `language`, `unloadIdle`, `buttonX/buttonY`); служба следит за их изменением и применяет на лету.
+- Тестовые швы: JVM (`CleanupTest`, `EngineTest` на настольном ORT, `DictationMachineTest`, `GestureControllerTest`, ...) и инструментальные на эмуляторе (`DictationEndToEndTest` и др. в `androidTest`).

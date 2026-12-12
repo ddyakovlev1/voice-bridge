@@ -1,9 +1,9 @@
 <!-- autopilot:start -->
 # Voice Bridge
 
-Локальная программа в трее: зажал горячую клавишу — говоришь — текст вставляется туда, где курсор.
+Локальная диктовка голосом: программа в трее для Windows и приложение для Android — зажал клавишу или кнопку, говоришь, текст вставляется туда, где курсор.
 
-Устройство, потоки данных, соглашения: `docs/architecture.md`. Решения и их причины: `docs/adr/`.
+Устройство, потоки данных, соглашения: `docs/architecture.md` (Android — раздел «Android»). Решения и их причины: `docs/adr/`.
 
 ## Команды
 
@@ -12,6 +12,13 @@
 - Полная проверка (76 тестов): `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test`
 - Один тестовый файл (есть `cleanup config focus hotkey icons language screens theme transcribe windows`): `cargo test --test hotkey`
 - Распознать wav (у exe нет консоли, вывод читается только так): `Start-Process -Wait -NoNewWindow -RedirectStandardOutput out.txt -FilePath .\dist\voice-bridge.exe -ArgumentList '--transcribe','файл.wav'`
+- Android, сборка release-APK в `dist\voice-bridge.apk` (модель из `dist\model` — сначала `setup.ps1`): `powershell -ExecutionPolicy Bypass -File build-android.ps1`
+- Android, JVM-тесты (210 = 105 × debug/release): `cd android; .\gradlew.bat test`
+- Android, инструментальные тесты (27, нужен запущенный эмулятор): `cd android; .\gradlew.bat connectedDebugAndroidTest`
+- Android, debug-APK с x86_64 для эмулятора: `cd android; .\gradlew.bat assembleDebug -PwithX86`
+- adb — `%LOCALAPPDATA%\Android\Sdk\platform-tools`, не в PATH. Эмулятор: `& "$env:LOCALAPPDATA\Android\Sdk\emulator\emulator.exe" -avd vb_test -no-window -no-audio -no-snapshot -no-boot-anim`
+- Служба и микрофон на эмуляторе: `adb shell settings put secure enabled_accessibility_services io.github.ddyakovlev1.voicebridge/io.github.ddyakovlev1.voicebridge.service.DictationService`, `adb shell settings put secure accessibility_enabled 1`, `adb shell pm grant io.github.ddyakovlev1.voicebridge android.permission.RECORD_AUDIO`
+- Подать wav вместо микрофона (только debug; курсор должен стоять в поле, например `TestFieldActivity`): `adb push tests/fixtures/privet-16k-mono.wav /data/local/tmp/p.wav`, затем `adb shell am broadcast -a io.github.ddyakovlev1.voicebridge.debug.DICTATE -n io.github.ddyakovlev1.voicebridge/.debug.DebugDictateReceiver --es wav /data/local/tmp/p.wav`
 
 ## Где что
 
@@ -22,7 +29,13 @@
 - `src/cleanup.rs` — очистка текста правилами; `src/inject/mod.rs` — `SendInput` и буфер обмена; `src/audio/mod.rs` — микрофон.
 - `src/config.rs` — `settings.json` рядом с exe, типы клавиш; `src/autostart/mod.rs` — ключ реестра `Run`.
 - `src/theme`, `src/icons`, `src/overlay`, `src/tray` — собственная отрисовка индикатора, меню и значка.
-- `tests/transcribe.rs` — сквозной тест через exe; `tests/fixtures/privet-16k-mono.wav` — образец.
+- `tests/transcribe.rs` — сквозной тест через exe; `tests/fixtures/privet-16k-mono.wav` — образец (его же берут тесты Android).
+- Android (`android/app/src/main/java/io/github/ddyakovlev1/voicebridge/`, далее `…/`; поток данных — `docs/architecture.md`, раздел «Android»):
+- `…/service/DictationService.kt` — служба специальных возможностей: фокус поля, окно кнопки, запись, исполнение команд, вставка (`TextInserter.kt`); `RecognitionWorker.kt` — нить с моделью.
+- `…/dictation/` — чистые автоматы без `android.*`: `GestureController` (жест), `DictationMachine` (состояния кнопки, выход — `Command`).
+- `…/asr/` — распознавание на Kotlin (`Engine`, `MelFeatures`, `Chunks`), повтор `src/asr`; `…/text/Cleanup.kt` — повтор `src/cleanup.rs`; `ApkModelSource` читает модель из assets.
+- `…/ui/SettingsActivity.kt` — экран настроек (лаунчер: шаги разрешений, режим вставки, язык, пробное поле); `Settings.kt` — ключи `SharedPreferences`; `ui/Theme.kt` — все цвета.
+- `android/app/src/debug/…/debug/` — `DebugDictateReceiver` (подача wav) и `TestFieldActivity`; `android/app/src/test` — JVM-тесты, `android/app/src/androidTest` — на эмуляторе; `build-android.ps1` — сборка APK.
 
 ## Подводные камни
 
@@ -35,6 +48,13 @@
 - Запущенный `dist\voice-bridge.exe` блокирует копирование: `build.ps1` упадёт, пока программа в трее не закрыта.
 - `tests/screens/` — вывод `tests/screens.rs`, в git не коммитится; как и `dist/`, `target/`.
 - Тексты для пользователя — на двух языках через `lang::tr(русский, английский)`, имена в коде по-английски; цвета в hex только в `src/theme` (тест `tests/theme.rs` это проверяет).
+- Android: release-APK только arm64 и на x86_64-эмуляторе падает (ONNX Runtime) — для эмулятора собирать с `-PwithX86` или debug.
+- Android: JVM-тесты идут на копии JDK `android/app/build/test-jdk` с системным VC runtime (Oracle JDK 17 + ORT 1.32 падают). Копия делается при конфигурации и при смене JDK не пересоздаётся — удалить `android/app/build/test-jdk`.
+- Android: модель копируется в `android/app/src/main/assets/model/` из `dist\model` (`build-android.ps1`) и в git не попадает; без неё не соберётся APK; в APK она без сжатия (`noCompress`) — не менять.
+- Android: `INTERNET` от `onnxruntime-android` снят `tools:node="remove"` в манифесте — не возвращать, сети у приложения нет.
+- Android: подпись — `~/.android/debug.keystore`; потеряешь ключ — обновление поверх установленного не встанет. Поле-пароль служба игнорирует.
+- Android: служба обязана отвечать `DictationMachine` (`modelLoaded`, `discarded`, `failed`, `recordingFailed`), иначе кнопка зависнет; команды машины исполняет очередь `exec`, не рекурсия.
+- Android: тексты — `Lang.tr`, hex-цвета только в `ui/Theme.kt` (`ThemeTest`); `android/` не трогает код ПК и наоборот.
 
 ## Как здесь работает Autopilot
 
