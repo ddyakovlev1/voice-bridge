@@ -7,9 +7,12 @@ import android.graphics.PixelFormat
 import android.graphics.Point
 import android.os.Handler
 import android.os.Looper
+import android.os.Build
 import android.os.SystemClock
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.view.Gravity
-import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.ViewConfiguration
 import android.view.WindowManager
@@ -216,8 +219,23 @@ class DictationService : AccessibilityService(), RecognitionListener, SharedPref
         }
     }
 
+    /** Один короткий импульс; нет вибромотора или система отказала — молча ничего. */
+    private fun vibrate() {
+        runCatching {
+            val vibrator = if (Build.VERSION.SDK_INT >= 31) {
+                (getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager).defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
+            }
+            if (vibrator.hasVibrator()) {
+                vibrator.vibrate(VibrationEffect.createOneShot(VIBRATE_MS, VibrationEffect.DEFAULT_AMPLITUDE))
+            }
+        }
+    }
+
     private fun startRecording() {
-        button?.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        if (settings.vibrateOnPress) vibrate()
         worker.preload()
         val started = if (injected != null) injectedStart else recorder.start()
         when (started) {
@@ -568,6 +586,8 @@ class DictationService : AccessibilityService(), RecognitionListener, SharedPref
     }
 
     companion object {
+        private const val VIBRATE_MS = 30L
+
         @Volatile
         var instance: DictationService? = null
             private set

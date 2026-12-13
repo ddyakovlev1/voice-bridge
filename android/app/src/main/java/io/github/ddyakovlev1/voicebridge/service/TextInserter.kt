@@ -41,6 +41,22 @@ object TextComposer {
     }
 }
 
+/** Какой текст поля считать настоящим: подсказка, отданная службе как текст, — это пустое поле. */
+object FieldText {
+    /**
+     * [hint] — подсказка поля (`hintText`). Текст пуст, если система сама сказала, что показана
+     * подсказка, либо текст равен подсказке (без пробелов по краям) и курсор не дальше начала.
+     * Набранное человеком слово, равное подсказке, оставляет курсор после себя — оно сохраняется.
+     */
+    fun current(text: CharSequence?, hint: CharSequence?, isShowingHint: Boolean, selStart: Int, selEnd: Int): String {
+        if (isShowingHint) return ""
+        val value = text?.toString().orEmpty()
+        val hintValue = hint?.toString()?.trim()
+        if (!hintValue.isNullOrEmpty() && value.trim() == hintValue && selStart <= 0 && selEnd <= 0) return ""
+        return value
+    }
+}
+
 /**
  * Вставка текста в поле чужого приложения. Порядок: `ACTION_SET_TEXT` с текстом, собранным из
  * текущего и выделения (подсказка поля считается пустым текстом), затем курсор за вставленным;
@@ -49,7 +65,8 @@ object TextComposer {
 object TextInserter {
     fun insert(context: Context, node: AccessibilityNodeInfo, text: String): InsertResult {
         node.refresh()
-        val current = if (node.isShowingHintText) "" else node.text?.toString().orEmpty()
+        val hint = node.hintText
+        val current = FieldText.current(node.text, hint, node.isShowingHintText, node.textSelectionStart, node.textSelectionEnd)
         val composed = TextComposer.compose(current, node.textSelectionStart, node.textSelectionEnd, text)
         val set = node.performAction(
             AccessibilityNodeInfo.ACTION_SET_TEXT,

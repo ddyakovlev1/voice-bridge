@@ -14,8 +14,8 @@ import io.github.ddyakovlev1.voicebridge.dictation.ButtonState
 import io.github.ddyakovlev1.voicebridge.lang.Lang
 
 /**
- * Круглая кнопка диктовки. Рисует [ButtonState] по образцу индикатора ПК: микрофон, когда ничего
- * не идёт; 8 столбиков громкости (новое справа, старые бледнее) во время записи; вращающийся круг
+ * Кнопка диктовки — скруглённый квадрат. Рисует [ButtonState] по образцу индикатора ПК: микрофон, когда ничего
+ * не идёт; 8 столбиков громкости (новое справа, старые бледнее) во время записи; вращающаяся дуга
  * при загрузке модели и распознавании; галочка, когда текст ждёт подтверждения; значок ошибки.
  * Подписи рисует [LabelView] рядом, в отдельном окне. Касания отдаёт [touchListener].
  */
@@ -111,11 +111,13 @@ class FloatingButtonView(context: Context) : View(context) {
         val s = state
         val cx = width / 2f
         val cy = height / 2f
-        val radius = minOf(cx, cy) - dp(1f)
+        val corner = dp(Theme.BUTTON_RADIUS.toFloat())
 
         // подложка и кольцо
         fill.color = if (s is ButtonState.Confirm) Theme.ACCENT_FILL else Theme.SURFACE
-        canvas.drawCircle(cx, cy, radius, fill)
+        val inset = dp(1f)
+        rect.set(inset, inset, width - inset, height - inset)
+        canvas.drawRoundRect(rect, corner, corner, fill)
         stroke.strokeWidth = dp(1f)
         stroke.color = when {
             s is ButtonState.Recording -> Theme.ACCENT
@@ -123,7 +125,10 @@ class FloatingButtonView(context: Context) : View(context) {
             else -> Theme.LINE
         }
         if (s is ButtonState.Recording) stroke.strokeWidth = dp(2f)
-        canvas.drawCircle(cx, cy, radius, stroke)
+        // прямоугольник вписан с отступом в половину толщины, чтобы обводка не выходила за край
+        val half = stroke.strokeWidth / 2f
+        rect.set(half, half, width - half, height - half)
+        canvas.drawRoundRect(rect, corner, corner, stroke)
 
         when (s) {
             ButtonState.Idle -> drawMic(canvas, cx, cy, Theme.ACCENT)

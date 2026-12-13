@@ -41,6 +41,7 @@ object Theme {
     const val RADIUS_MD = 10
     const val RADIUS_LG = 14
     const val RADIUS_XL = 20
+    const val BUTTON_RADIUS = 16 // угол плавающей кнопки диктовки
 
     // анимации, мс
     const val DURATION_HOVER = 140L

@@ -227,6 +227,22 @@ class SettingsActivity : Activity() {
             },
         )
 
+        column.addView(section(Lang.tr("Вибрация", "Vibration")))
+        column.addView(
+            card { card ->
+                val toggle = Switch(this).apply {
+                    text = Lang.tr("Вибрация при нажатии на кнопку", "Vibrate when the button is pressed")
+                    setTextColor(Theme.INK)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, Theme.TEXT_SIZE_CALLOUT.toFloat() + 2f)
+                    isChecked = settings.vibrateOnPress
+                    thumbTintList = ColorStateList.valueOf(Theme.KNOB)
+                    trackTintList = tint(Theme.ACCENT_FILL, Theme.TRACK_OFF)
+                    setOnCheckedChangeListener { _: CompoundButton, checked -> settings.vibrateOnPress = checked }
+                }
+                card.addView(toggle)
+            },
+        )
+
         column.addView(section(Lang.tr("Попробовать", "Try it")))
         column.addView(
             card { card ->

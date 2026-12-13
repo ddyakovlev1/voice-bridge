@@ -42,7 +42,7 @@ class PreferencesStore(private val prefs: SharedPreferences) : KeyValueStore {
     }
 }
 
-/** Настройки приложения. Умолчания: с галочкой, русский, выгрузка модели в простое включена. */
+/** Настройки приложения. Умолчания: с галочкой, русский, выгрузка модели в простое включена, вибрация выключена. */
 class Settings(private val store: KeyValueStore) {
     var insertMode: InsertMode
         get() = store.getString(KEY_INSERT_MODE).toEnum(InsertMode.CONFIRM)
@@ -56,6 +56,10 @@ class Settings(private val store: KeyValueStore) {
         get() = store.getBoolean(KEY_UNLOAD_IDLE, true)
         set(value) = store.putBoolean(KEY_UNLOAD_IDLE, value)
 
+    var vibrateOnPress: Boolean
+        get() = store.getBoolean(KEY_VIBRATE_ON_PRESS, false)
+        set(value) = store.putBoolean(KEY_VIBRATE_ON_PRESS, value)
+
     private inline fun <reified E : Enum<E>> String?.toEnum(default: E): E =
         enumValues<E>().firstOrNull { it.name == this } ?: default
 
@@ -63,5 +67,6 @@ class Settings(private val store: KeyValueStore) {
         const val KEY_INSERT_MODE = "insertMode"
         const val KEY_LANGUAGE = "language"
         const val KEY_UNLOAD_IDLE = "unloadIdle"
+        const val KEY_VIBRATE_ON_PRESS = "vibrateOnPress"
     }
 }

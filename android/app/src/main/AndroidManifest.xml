@@ -5,6 +5,9 @@
     <!-- Запись голоса. Разрешения INTERNET нет и не будет: распознавание идёт на телефоне. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
+    <!-- Короткая вибрация при нажатии на кнопку (обычное разрешение, без запроса). -->
+    <uses-permission android:name="android.permission.VIBRATE" />
+
     <!-- Библиотека ONNX Runtime приносит эти разрешения сама; сети у приложения быть не должно. -->
     <uses-permission android:name="android.permission.INTERNET" tools:node="remove" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" tools:node="remove" />

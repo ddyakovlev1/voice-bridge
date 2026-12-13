@@ -13,6 +13,7 @@ class SettingsTest {
         assertEquals(InsertMode.CONFIRM, s.insertMode)
         assertEquals(Language.RU, s.language)
         assertTrue(s.unloadIdle)
+        assertEquals(false, s.vibrateOnPress)
     }
 
     @Test
@@ -22,10 +23,12 @@ class SettingsTest {
         s.insertMode = InsertMode.DIRECT
         s.language = Language.EN
         s.unloadIdle = false
+        s.vibrateOnPress = true
         val again = Settings(store)
         assertEquals(InsertMode.DIRECT, again.insertMode)
         assertEquals(Language.EN, again.language)
         assertEquals(false, again.unloadIdle)
+        assertEquals(true, again.vibrateOnPress)
     }
 
     @Test
