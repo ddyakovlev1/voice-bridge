@@ -7,14 +7,16 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ddyakovlev1/voice-bridge/releases/latest"><img src="https://img.shields.io/badge/release-v1.0.3-ff7a1a?style=flat-square" alt="Latest release"></a>
+  <a href="https://github.com/ddyakovlev1/voice-bridge/releases/latest"><img src="https://img.shields.io/badge/Windows-v1.0.3-ff7a1a?style=flat-square" alt="Latest Windows release"></a>
+  <a href="https://github.com/ddyakovlev1/voice-bridge/releases/tag/android-v1.0.0"><img src="https://img.shields.io/badge/Android-v1.0.0-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android v1.0.0"></a>
   <img src="https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078D6?style=flat-square&logo=windows&logoColor=white" alt="Windows 10/11 x64">
   <img src="https://img.shields.io/badge/Rust-2024-000000?style=flat-square&logo=rust&logoColor=white" alt="Rust 2024">
   <a href="LICENSE"><img src="https://img.shields.io/github/license/ddyakovlev1/voice-bridge?style=flat-square&color=3dd16a" alt="MIT"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/ddyakovlev1/voice-bridge/releases/latest"><b>Download</b></a> ·
+  <a href="https://github.com/ddyakovlev1/voice-bridge/releases/latest"><b>Download for Windows</b></a> ·
+  <a href="#android"><b>Android</b></a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="#features">Features</a> ·
   <a href="#privacy">Privacy</a> ·
@@ -22,6 +24,8 @@
 </p>
 
 **Voice Bridge** is a small Windows tray app for dictating into any text field: editor, chat, browser, terminal. No cloud, no subscription, no graphics card. While you hold the hotkey, it records from the microphone. When you release it, the speech is recognized by the **GigaAM-v4** model right on your computer, cleaned of filler sounds and repeats, and typed where the cursor is.
+
+There is also an [Android app](#android): a floating button over the text field, recognition by the same model right on the phone, offline. It has its own version numbers.
 
 > **Languages:** Voice Bridge recognizes **Russian and English** speech, and its interface is available in both. The removal of filler words works for Russian. The interface starts in Russian: open the tray menu and choose **Язык (Language) → English**.
 
@@ -125,7 +129,7 @@ The same dictation on a phone: put the cursor in a field of any app and a round 
 
 **Install**
 
-1. Download `voice-bridge.apk` from the [release page](https://github.com/ddyakovlev1/voice-bridge/releases/latest) and open the file on the phone. Android 8 or newer, 64-bit phone. If the system asks, allow installing from that source.
+1. Download `voice-bridge-android-1.0.0.apk` from the [Android release page](https://github.com/ddyakovlev1/voice-bridge/releases/tag/android-v1.0.0) and open the file on the phone. Android 8 or newer, 64-bit phone. If the system asks, allow installing from that source.
 2. Open Voice Bridge. The screen shows two steps:
    - **Microphone** — tap "Turn on" and allow audio recording.
    - **Accessibility service** — tap "Turn on", pick "Voice Bridge" in the list and switch it on. This is how the button is drawn over other apps and the text is inserted into fields. On Android 13 and newer, if the switch is grey: Settings → Apps → Voice Bridge → ⋮ menu → "Allow restricted settings", then try again.

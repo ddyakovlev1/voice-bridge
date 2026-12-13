@@ -7,14 +7,16 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ddyakovlev1/voice-bridge/releases/latest"><img src="https://img.shields.io/badge/release-v1.0.3-ff7a1a?style=flat-square" alt="Последний выпуск"></a>
+  <a href="https://github.com/ddyakovlev1/voice-bridge/releases/latest"><img src="https://img.shields.io/badge/Windows-v1.0.3-ff7a1a?style=flat-square" alt="Последний выпуск для Windows"></a>
+  <a href="https://github.com/ddyakovlev1/voice-bridge/releases/tag/android-v1.0.0"><img src="https://img.shields.io/badge/Android-v1.0.0-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android v1.0.0"></a>
   <img src="https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078D6?style=flat-square&logo=windows&logoColor=white" alt="Windows 10/11 x64">
   <img src="https://img.shields.io/badge/Rust-2024-000000?style=flat-square&logo=rust&logoColor=white" alt="Rust 2024">
   <a href="LICENSE"><img src="https://img.shields.io/github/license/ddyakovlev1/voice-bridge?style=flat-square&color=3dd16a" alt="MIT"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/ddyakovlev1/voice-bridge/releases/latest"><b>Скачать</b></a> ·
+  <a href="https://github.com/ddyakovlev1/voice-bridge/releases/latest"><b>Скачать для Windows</b></a> ·
+  <a href="#android"><b>Android</b></a> ·
   <a href="#быстрый-старт">Быстрый старт</a> ·
   <a href="#возможности">Возможности</a> ·
   <a href="#приватность">Приватность</a> ·
@@ -22,6 +24,8 @@
 </p>
 
 **Voice Bridge** — маленькая программа в трее Windows для диктовки в любое поле: редактор, чат, браузер, терминал. Без облака, подписок и видеокарты. Пока зажата горячая клавиша, программа пишет с микрофона. После отпускания речь распознаётся моделью **GigaAM-v4** прямо на этом компьютере, очищается от заминок и повторов и печатается туда, где стоит курсор.
+
+Есть и [приложение для Android](#android): плавающая кнопка над полем ввода, распознавание той же моделью прямо на телефоне, без интернета. У него свой счётчик версий.
 
 Голос никуда не отправляется. Сама программа не содержит сетевого кода: интернет нужен только один раз, чтобы скачать модель и ONNX Runtime.
 
@@ -124,7 +128,7 @@ Get-Content out.txt
 
 **Установка**
 
-1. Скачайте `voice-bridge.apk` со [страницы выпуска](https://github.com/ddyakovlev1/voice-bridge/releases/latest) и откройте файл на телефоне. Нужен Android 8 или новее, 64-битный телефон. Если система спросит, разрешите установку из этого источника.
+1. Скачайте `voice-bridge-android-1.0.0.apk` со [страницы выпуска Android](https://github.com/ddyakovlev1/voice-bridge/releases/tag/android-v1.0.0) и откройте файл на телефоне. Нужен Android 8 или новее, 64-битный телефон. Если система спросит, разрешите установку из этого источника.
 2. Откройте Voice Bridge. На экране два шага:
    - **Микрофон** — нажмите «Включить» и разрешите запись звука.
    - **Служба специальных возможностей** — нажмите «Включить», в списке выберите «Voice Bridge» и включите её. Так кнопка показывается поверх других приложений и вставляет текст в поля. На Android 13 и новее, если переключатель серый: Настройки → Приложения → Voice Bridge → меню ⋮ → «Разрешить ограниченные настройки», затем повторите.
