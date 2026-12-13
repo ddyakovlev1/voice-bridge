@@ -2,7 +2,7 @@ window.STATE =
 {
   "version": 2,
   "slug": "android-polish",
-  "dir": "2026-12-13-android-polish--wip",
+  "dir": "2026-12-13-android-polish",
   "title": "Android: слово «сообщение», квадратная кнопка, вибрация",
   "mode": "semi",
   "depth": "normal",
@@ -11,10 +11,10 @@ window.STATE =
   "memoryFile": "AGENTS.md",
   "memoryOwner": "autopilot",
   "skillDir": "C:/Users/Danil/.claude/skills/autopilot",
-  "baseCommit": null,
+  "baseCommit": "a567e09",
   "startedAt": "2026-12-13T01:52:38-05:00",
-  "updatedAt": "2026-12-13T01:54:42-05:00",
-  "finishedAt": null,
+  "updatedAt": "2026-12-13T02:30:41-05:00",
+  "finishedAt": "2026-12-13T02:30:41-05:00",
   "stages": [
     {
       "id": "preflight",
@@ -48,22 +48,27 @@ window.STATE =
     },
     {
       "id": "build",
-      "status": "active",
-      "startedAt": "2026-12-13T01:54:42-05:00"
+      "status": "done",
+      "startedAt": "2026-12-13T01:54:42-05:00",
+      "finishedAt": "2026-12-13T01:58:02-05:00"
     },
     {
       "id": "review",
-      "status": "pending"
+      "status": "done",
+      "startedAt": "2026-12-13T01:58:02-05:00",
+      "finishedAt": "2026-12-13T02:27:22-05:00"
     },
     {
       "id": "final",
-      "status": "pending"
+      "status": "done",
+      "startedAt": "2026-12-13T02:27:22-05:00",
+      "finishedAt": "2026-12-13T02:30:41-05:00"
     }
   ],
   "requirements": {
     "total": 6,
-    "done": 0,
-    "inTicket": 6,
+    "done": 6,
+    "inTicket": 0,
     "inSpec": 0,
     "placeholder": 0,
     "deferred": 0,
@@ -94,13 +99,52 @@ window.STATE =
       ],
       "review": "да — правка вставки в чужие поля",
       "model": "обычная",
-      "status": "in-progress",
+      "status": "done",
+      "startedAt": "2026-12-13T01:54:42-05:00",
+      "finishedAt": "2026-12-13T02:30:40-05:00",
       "retries": 0,
       "repairs": 0,
-      "startedAt": "2026-12-13T01:54:42-05:00"
+      "tests": {
+        "passed": 218,
+        "failed": 0
+      },
+      "commit": "1bb9364"
+    },
+    {
+      "id": "F1",
+      "title": "Поправки по код-ревью ветки",
+      "requirements": [
+        "R01",
+        "R02",
+        "R03"
+      ],
+      "blockedBy": [],
+      "wave": 2,
+      "zone": [
+        "android/app/src/main/java/**/service/",
+        "android/app/src/main/java/**/ui/",
+        "android/app/src/test/",
+        "README.md",
+        "README.en.md"
+      ],
+      "review": "да — ремонт ветки",
+      "model": "сильная",
+      "status": "done",
+      "retries": 0,
+      "repairs": 0,
+      "startedAt": "2026-12-13T02:02:28-05:00",
+      "finishedAt": "2026-12-13T02:04:05-05:00",
+      "tests": {
+        "passed": 220,
+        "failed": 0
+      },
+      "commit": "7ae8951"
     }
   ],
-  "tests": null,
+  "tests": {
+    "passed": 218,
+    "failed": 0
+  },
   "debt": {
     "placeholders": [],
     "assumptions": [],
@@ -114,7 +158,11 @@ window.STATE =
     "items": []
   },
   "concerns": [],
-  "blind": null,
+  "blind": {
+    "checked": 5,
+    "matched": 5,
+    "mismatches": []
+  },
   "beats": [
     "2026-12-13T01:52:38-05:00",
     "2026-12-13T01:52:56-05:00",
@@ -123,9 +171,24 @@ window.STATE =
     "2026-12-13T01:54:28-05:00",
     "2026-12-13T01:54:29-05:00",
     "2026-12-13T01:54:41-05:00",
-    "2026-12-13T01:54:42-05:00"
+    "2026-12-13T01:54:42-05:00",
+    "2026-12-13T01:54:43-05:00",
+    "2026-12-13T01:57:50-05:00",
+    "2026-12-13T01:57:51-05:00",
+    "2026-12-13T01:58:02-05:00",
+    "2026-12-13T01:59:21-05:00",
+    "2026-12-13T01:59:22-05:00",
+    "2026-12-13T02:02:28-05:00",
+    "2026-12-13T02:04:05-05:00",
+    "2026-12-13T02:27:20-05:00",
+    "2026-12-13T02:27:22-05:00",
+    "2026-12-13T02:29:54-05:00",
+    "2026-12-13T02:29:55-05:00",
+    "2026-12-13T02:30:31-05:00",
+    "2026-12-13T02:30:40-05:00",
+    "2026-12-13T02:30:41-05:00"
   ],
-  "rev": 12,
+  "rev": 27,
   "waiting": null,
   "waits": [],
   "log": [
@@ -199,38 +262,146 @@ window.STATE =
         "01"
       ],
       "act": "start"
+    },
+    {
+      "t": "2026-12-13T01:57:50-05:00",
+      "k": "ticket",
+      "ids": [
+        "01"
+      ],
+      "act": "done",
+      "tests": {
+        "passed": 218,
+        "failed": 0
+      }
+    },
+    {
+      "t": "2026-12-13T01:57:51-05:00",
+      "k": "ticket",
+      "ids": [
+        "01"
+      ],
+      "act": "review"
+    },
+    {
+      "t": "2026-12-13T01:58:02-05:00",
+      "k": "stage",
+      "id": "review",
+      "act": "start"
+    },
+    {
+      "t": "2026-12-13T01:59:21-05:00",
+      "k": "tickets",
+      "n": 2
+    },
+    {
+      "t": "2026-12-13T01:59:22-05:00",
+      "k": "gate",
+      "g": "G3",
+      "ok": true,
+      "problems": 0
+    },
+    {
+      "t": "2026-12-13T02:02:28-05:00",
+      "k": "ticket",
+      "ids": [
+        "F1"
+      ],
+      "act": "start"
+    },
+    {
+      "t": "2026-12-13T02:04:05-05:00",
+      "k": "ticket",
+      "ids": [
+        "F1"
+      ],
+      "act": "done",
+      "tests": {
+        "passed": 220,
+        "failed": 0
+      }
+    },
+    {
+      "t": "2026-12-13T02:27:20-05:00",
+      "k": "add",
+      "key": "report",
+      "n": 1
+    },
+    {
+      "t": "2026-12-13T02:27:22-05:00",
+      "k": "stage",
+      "id": "final",
+      "act": "start"
+    },
+    {
+      "t": "2026-12-13T02:29:54-05:00",
+      "k": "gate",
+      "g": "G4",
+      "ok": true,
+      "checked": 5,
+      "matched": 5
+    },
+    {
+      "t": "2026-12-13T02:29:55-05:00",
+      "k": "add",
+      "key": "report",
+      "n": 2
+    },
+    {
+      "t": "2026-12-13T02:30:31-05:00",
+      "k": "tests",
+      "passed": 220,
+      "failed": 0
+    },
+    {
+      "t": "2026-12-13T02:30:40-05:00",
+      "k": "ticket",
+      "ids": [
+        "01"
+      ],
+      "act": "done",
+      "tests": {
+        "passed": 218,
+        "failed": 0
+      }
+    },
+    {
+      "t": "2026-12-13T02:30:41-05:00",
+      "k": "finish",
+      "result": "Android 1.0.1: без подсказки «Сообщение» в тексте, кнопка-квадрат, вибрация в настройках",
+      "problems": 0
     }
   ],
   "reqList": [
     {
       "id": "R01",
       "text": "«режим на диктовке без галочки, который сразу вставляет расшифрованный текст … Перед текстом пишется слово \"сообщение\"» — баг убрать",
-      "status": "in-ticket"
+      "status": "done"
     },
     {
       "id": "R02",
       "text": "«чтобы она была не круглой, а квадратной со сглаженными углами, как у Whisper»",
-      "status": "in-ticket"
+      "status": "done"
     },
     {
       "id": "R03",
       "text": "«в настройках можно было включить настройку включения вибрации при нажатии на кнопку»",
-      "status": "in-ticket"
+      "status": "done"
     },
     {
       "id": "R04",
       "text": "«тестируй»",
-      "status": "in-ticket"
+      "status": "done"
     },
     {
       "id": "R05",
       "text": "«сразу заливай на GitHub со следующей версией Android Tega»",
-      "status": "in-ticket"
+      "status": "done"
     },
     {
       "id": "R06i",
       "text": "(подразумевается) по умолчанию вибрация выключена — «можно было включить»",
-      "status": "in-ticket"
+      "status": "done"
     }
   ],
   "gates": {
@@ -242,7 +413,7 @@ window.STATE =
     },
     "G3": {
       "ok": true,
-      "at": "2026-12-13T01:54:29-05:00",
+      "at": "2026-12-13T01:59:22-05:00",
       "problems": 0
     },
     "G2": {
@@ -251,7 +422,19 @@ window.STATE =
       "found": 4,
       "fixed": 4,
       "deferred": 0
+    },
+    "G4": {
+      "ok": true,
+      "at": "2026-12-13T02:29:54-05:00",
+      "checked": 5,
+      "matched": 5
     }
   },
-  "result": null
+  "result": "Android 1.0.1: без подсказки «Сообщение» в тексте, кнопка-квадрат, вибрация в настройках",
+  "report": [
+    "Инструментальные тесты на эмуляторе: 27 тестов, в полном прогоне 1–3 падают на ожидании кнопки в openField (так же падают и до правок — нестабильность набора); по отдельности ButtonStatesTest 5/5 дважды",
+    "Вибрация не проверена вживую — у эмулятора нет вибромотора; проверка на телефоне",
+    "Слово «Сообщение» проверено на поле с подсказкой в самом приложении; в Telegram — на телефоне"
+  ],
+  "blindRounds": 1
 }

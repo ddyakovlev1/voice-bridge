@@ -13,8 +13,8 @@
 - Один тестовый файл (есть `cleanup config focus hotkey icons language screens theme transcribe windows`): `cargo test --test hotkey`
 - Распознать wav (у exe нет консоли, вывод читается только так): `Start-Process -Wait -NoNewWindow -RedirectStandardOutput out.txt -FilePath .\dist\voice-bridge.exe -ArgumentList '--transcribe','файл.wav'`
 - Android, сборка release-APK в `dist\voice-bridge.apk` (модель из `dist\model` — сначала `setup.ps1`): `powershell -ExecutionPolicy Bypass -File build-android.ps1`
-- Android, JVM-тесты (210 = 105 × debug/release): `cd android; .\gradlew.bat test`
-- Android, инструментальные тесты (27, нужен запущенный эмулятор): `cd android; .\gradlew.bat connectedDebugAndroidTest`
+- Android, JVM-тесты (220 = 110 × debug/release): `cd android; .\gradlew.bat test`
+- Android, инструментальные тесты (27, нужен запущенный эмулятор): `cd android; .\gradlew.bat connectedDebugAndroidTest`. В полном прогоне 1–3 теста `ButtonStatesTest` иногда не дожидаются кнопки (так было и до 1.0.1) — перепроверять классом: `-Pandroid.testInstrumentationRunnerArguments.class=io.github.ddyakovlev1.voicebridge.service.ButtonStatesTest`. Эмулятор после долгой работы может завалить 10 тестов сразу — перезапуск с `-wipe-data`
 - Android, debug-APK с x86_64 для эмулятора: `cd android; .\gradlew.bat assembleDebug -PwithX86`
 - adb — `%LOCALAPPDATA%\Android\Sdk\platform-tools`, не в PATH. Эмулятор: `& "$env:LOCALAPPDATA\Android\Sdk\emulator\emulator.exe" -avd vb_test -no-window -no-audio -no-snapshot -no-boot-anim`
 - Служба и микрофон на эмуляторе: `adb shell settings put secure enabled_accessibility_services io.github.ddyakovlev1.voicebridge/io.github.ddyakovlev1.voicebridge.service.DictationService`, `adb shell settings put secure accessibility_enabled 1`, `adb shell pm grant io.github.ddyakovlev1.voicebridge android.permission.RECORD_AUDIO`
@@ -31,10 +31,10 @@
 - `src/theme`, `src/icons`, `src/overlay`, `src/tray` — собственная отрисовка индикатора, меню и значка.
 - `tests/transcribe.rs` — сквозной тест через exe; `tests/fixtures/privet-16k-mono.wav` — образец (его же берут тесты Android).
 - Android (`android/app/src/main/java/io/github/ddyakovlev1/voicebridge/`, далее `…/`; поток данных — `docs/architecture.md`, раздел «Android»):
-- `…/service/DictationService.kt` — служба специальных возможностей: фокус поля, окно кнопки, запись, исполнение команд, вставка (`TextInserter.kt`); `RecognitionWorker.kt` — нить с моделью.
+- `…/service/DictationService.kt` — служба специальных возможностей: фокус поля, окно кнопки, запись, исполнение команд, вставка (`TextInserter.kt`: подсказку поля, отданную как текст, `FieldText` считает пустым полем), вибрация при нажатии; `RecognitionWorker.kt` — нить с моделью.
 - `…/dictation/` — чистые автоматы без `android.*`: `GestureController` (жест), `DictationMachine` (состояния кнопки, выход — `Command`).
 - `…/asr/` — распознавание на Kotlin (`Engine`, `MelFeatures`, `Chunks`), повтор `src/asr`; `…/text/Cleanup.kt` — повтор `src/cleanup.rs`; `ApkModelSource` читает модель из assets.
-- `…/ui/SettingsActivity.kt` — экран настроек (лаунчер: шаги разрешений, режим вставки, язык, пробное поле); `Settings.kt` — ключи `SharedPreferences`; `ui/Theme.kt` — все цвета.
+- `…/ui/SettingsActivity.kt` — экран настроек (лаунчер: шаги разрешений, режим вставки, язык, память, вибрация, пробное поле); `Settings.kt` — ключи `SharedPreferences`; `ui/Theme.kt` — все цвета.
 - `android/app/src/debug/…/debug/` — `DebugDictateReceiver` (подача wav) и `TestFieldActivity`; `android/app/src/test` — JVM-тесты, `android/app/src/androidTest` — на эмуляторе; `build-android.ps1` — сборка APK.
 
 ## Подводные камни
