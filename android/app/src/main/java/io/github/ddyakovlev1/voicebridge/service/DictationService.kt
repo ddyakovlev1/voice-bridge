@@ -9,6 +9,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.Build
 import android.os.SystemClock
+import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -228,8 +229,14 @@ class DictationService : AccessibilityService(), RecognitionListener, SharedPref
                 @Suppress("DEPRECATION")
                 getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
             }
-            if (vibrator.hasVibrator()) {
-                vibrator.vibrate(VibrationEffect.createOneShot(VIBRATE_MS, VibrationEffect.DEFAULT_AMPLITUDE))
+            if (!vibrator.hasVibrator()) return@runCatching
+            val effect = VibrationEffect.createOneShot(VIBRATE_MS, VibrationEffect.DEFAULT_AMPLITUDE)
+            if (Build.VERSION.SDK_INT >= 33) {
+                // назначение «специальные возможности»: система не глушит его ни для службы
+                // в фоне, ни при выключенном отклике касаний
+                vibrator.vibrate(effect, VibrationAttributes.createForUsage(VibrationAttributes.USAGE_ACCESSIBILITY))
+            } else {
+                vibrator.vibrate(effect)
             }
         }
     }

@@ -125,7 +125,7 @@ Get-Content out.txt
 
 ## Android
 
-The same dictation on a phone: put the cursor in a field of any app and a round button appears next to it. Hold it and speak (volume bars run on the button), release — a circle spins, then a checkmark appears; tap it and the text lands at the cursor. Recognition runs on the phone, offline (the app has no network permission), with the same GigaAM-v4 model.
+The same dictation on a phone: put the cursor in a field of any app and a rounded-square button appears next to it. Hold it and speak (volume bars run on the button), release — a circle spins, then a checkmark appears; tap it and the text lands at the cursor. Recognition runs on the phone, offline (the app has no network permission), with the same GigaAM-v4 model.
 
 **Install**
 

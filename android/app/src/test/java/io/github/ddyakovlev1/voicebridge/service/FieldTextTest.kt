@@ -21,6 +21,12 @@ class FieldTextTest {
     }
 
     @Test
+    fun realTextDifferentFromTheHintIsKeptEvenWithCursorAtTheStart() {
+        assertEquals("Привет", FieldText.current("Привет", "Сообщение", false, 0, 0))
+        assertEquals("Привет", FieldText.current("Привет", "Сообщение", false, -1, -1))
+    }
+
+    @Test
     fun noHintMeansTheTextAsIs() {
         assertEquals("Привет", FieldText.current("Привет", null, false, 6, 6))
         assertEquals("", FieldText.current(null, null, false, -1, -1))

@@ -113,21 +113,18 @@ class FloatingButtonView(context: Context) : View(context) {
         val cy = height / 2f
         val corner = dp(Theme.BUTTON_RADIUS.toFloat())
 
-        // подложка и кольцо
-        fill.color = if (s is ButtonState.Confirm) Theme.ACCENT_FILL else Theme.SURFACE
-        val inset = dp(1f)
+        // подложка и обводка — по одному прямоугольнику. Отступ = половина самой толстой обводки
+        // (2 dp при записи) + 0.5 dp: внешний край обводки не ближе 0.5 dp к краю вида при любой толщине.
+        val inset = dp(FRAME_INSET_DP)
         rect.set(inset, inset, width - inset, height - inset)
+        fill.color = if (s is ButtonState.Confirm) Theme.ACCENT_FILL else Theme.SURFACE
         canvas.drawRoundRect(rect, corner, corner, fill)
-        stroke.strokeWidth = dp(1f)
+        stroke.strokeWidth = dp(if (s is ButtonState.Recording) 2f else 1f)
         stroke.color = when {
             s is ButtonState.Recording -> Theme.ACCENT
             s is ButtonState.Message && s.isError -> Theme.DANGER
             else -> Theme.LINE
         }
-        if (s is ButtonState.Recording) stroke.strokeWidth = dp(2f)
-        // прямоугольник вписан с отступом в половину толщины, чтобы обводка не выходила за край
-        val half = stroke.strokeWidth / 2f
-        rect.set(half, half, width - half, height - half)
         canvas.drawRoundRect(rect, corner, corner, stroke)
 
         when (s) {
@@ -211,8 +208,11 @@ class FloatingButtonView(context: Context) : View(context) {
     private fun dp(value: Float) = value * density
 
     companion object {
-        /** Диаметр кнопки, dp. */
+        /** Сторона кнопки, dp. */
         const val DIAMETER_DP = 56
+
+        /** Отступ подложки и обводки от края вида, dp: половина толщины 2 dp + 0.5 dp запаса. */
+        private const val FRAME_INSET_DP = 1.5f
 
         fun sizePx(context: Context): Int = Math.round(DIAMETER_DP * context.resources.displayMetrics.density)
     }
