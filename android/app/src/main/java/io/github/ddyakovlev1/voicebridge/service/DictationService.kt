@@ -13,9 +13,11 @@ import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.view.Choreographer
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.ViewConfiguration
+import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -31,12 +33,16 @@ import io.github.ddyakovlev1.voicebridge.dictation.Command
 import io.github.ddyakovlev1.voicebridge.dictation.DictationMachine
 import io.github.ddyakovlev1.voicebridge.dictation.Gesture
 import io.github.ddyakovlev1.voicebridge.dictation.GestureController
+import io.github.ddyakovlev1.voicebridge.dictation.HapticKind
+import io.github.ddyakovlev1.voicebridge.dictation.HapticPlan
+import io.github.ddyakovlev1.voicebridge.dictation.HapticSpec
 import io.github.ddyakovlev1.voicebridge.lang.Lang
 import io.github.ddyakovlev1.voicebridge.text.Cleanup
 import io.github.ddyakovlev1.voicebridge.ui.ButtonPoint
 import io.github.ddyakovlev1.voicebridge.ui.ButtonPosition
 import io.github.ddyakovlev1.voicebridge.ui.FloatingButtonView
 import io.github.ddyakovlev1.voicebridge.ui.LabelView
+import io.github.ddyakovlev1.voicebridge.ui.SafeArea
 
 /**
  * Служба специальных возможностей: следит за фокусом редактируемого поля, показывает кнопку
@@ -60,6 +66,13 @@ class DictationService : AccessibilityService(), RecognitionListener, SharedPref
     private var buttonParams: WindowManager.LayoutParams? = null
     private var labelParams: WindowManager.LayoutParams? = null
     private var buttonSize = 0
+    private var halo = 0
+    private var safe = SafeArea.NONE
+    private var vibrator: Vibrator? = null
+    private var forcedStart: StartResult? = null
+    private var startPending = false
+    private var onRecorderStartForTest: (() -> Unit)? = null
+    private var hapticLogForTest: MutableList<HapticKind>? = null
     private var screenW = 0
     private var screenH = 0
 
@@ -109,6 +122,7 @@ class DictationService : AccessibilityService(), RecognitionListener, SharedPref
         Lang.current = settings.language
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         buttonSize = FloatingButtonView.sizePx(this)
+        halo = FloatingButtonView.haloPx(this)
         readScreen()
         machine = DictationMachine(settings.insertMode)
         gestures = GestureController(ViewConfiguration.get(this).scaledTouchSlop.toFloat(), buttonSize.toFloat())
@@ -136,9 +150,9 @@ class DictationService : AccessibilityService(), RecognitionListener, SharedPref
         val view = button ?: return
         val params = buttonParams ?: return
         readScreen()
-        val point = ButtonPosition.load(store, screenW, screenH, buttonSize)
-        params.x = point.x
-        params.y = point.y
+        val point = ButtonPosition.load(store, screenW, screenH, buttonSize, safe)
+        params.x = point.x - halo
+        params.y = point.y - halo
         runCatching { windowManager.updateViewLayout(view, params) }
         placeLabel()
     }
@@ -242,31 +256,74 @@ class DictationService : AccessibilityService(), RecognitionListener, SharedPref
         }
     }
 
-    /** Один короткий импульс; нет вибромотора или система отказала — молча ничего. */
-    private fun vibrate() {
+    private fun vibratorOrNull(): Vibrator? = vibrator ?: runCatching {
+        if (Build.VERSION.SDK_INT >= 31) {
+            (getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager).defaultVibrator
+        } else {
+            @Suppress("DEPRECATION")
+            getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
+        }
+    }.getOrNull()?.also { vibrator = it }
+
+    /**
+     * Отклик кнопки: плотный «клик» при нажатии и лёгкий «тик» при отпускании (если включено в
+     * настройках). Какой эффект — решает [HapticPlan] по возможностям телефона; нет вибромотора
+     * или система отказала — молча ничего.
+     */
+    private fun haptic(kind: HapticKind) {
+        hapticLogForTest?.add(kind)
+        if (!settings.vibrateOnPress) return
         runCatching {
-            val vibrator = if (Build.VERSION.SDK_INT >= 31) {
-                (getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager).defaultVibrator
-            } else {
-                @Suppress("DEPRECATION")
-                getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
-            }
-            if (!vibrator.hasVibrator()) return@runCatching
-            val effect = VibrationEffect.createOneShot(VIBRATE_MS, VibrationEffect.DEFAULT_AMPLITUDE)
-            if (Build.VERSION.SDK_INT >= 33) {
+            val motor = vibratorOrNull() ?: return@runCatching
+            if (!motor.hasVibrator()) return@runCatching
+            val sdk = Build.VERSION.SDK_INT
+            val primitives = sdk >= 30 && motor.areAllPrimitivesSupported(
+                VibrationEffect.Composition.PRIMITIVE_CLICK,
+                VibrationEffect.Composition.PRIMITIVE_TICK,
+            )
+            val amplitude = motor.hasAmplitudeControl()
+            val effect = when (val spec = HapticPlan.choose(kind, sdk, primitives, amplitude)) {
+                is HapticSpec.Primitive ->
+                    if (sdk >= 30) {
+                        VibrationEffect.startComposition().addPrimitive(spec.id, spec.scale).compose()
+                    } else {
+                        null
+                    }
+                is HapticSpec.Predefined ->
+                    if (sdk >= 29) VibrationEffect.createPredefined(spec.id) else null
+                is HapticSpec.OneShot -> VibrationEffect.createOneShot(spec.ms, spec.amplitude)
+            } ?: return@runCatching
+            if (sdk >= 33) {
                 // назначение «специальные возможности»: система не глушит его ни для службы
                 // в фоне, ни при выключенном отклике касаний
-                vibrator.vibrate(effect, VibrationAttributes.createForUsage(VibrationAttributes.USAGE_ACCESSIBILITY))
+                motor.vibrate(effect, VibrationAttributes.createForUsage(VibrationAttributes.USAGE_ACCESSIBILITY))
             } else {
-                vibrator.vibrate(effect)
+                motor.vibrate(effect)
             }
         }
     }
 
     private fun startRecording() {
-        if (settings.vibrateOnPress) vibrate()
         worker.preload()
-        val started = if (injected != null) injectedStart else recorder.start()
+        if (injected != null) {
+            finishStart(injectedStart)
+            return
+        }
+        // микрофон открывается синхронно и держит главную нить: даём сначала нарисовать проседание
+        // кнопки, потом открываем (после кадра; звук не теряется дольше одного кадра)
+        startPending = true
+        Choreographer.getInstance().postFrameCallback {
+            // сообщение из колбэка кадра выполнится после того, как кадр нарисован
+            handler.post {
+                if (!startPending) return@post
+                startPending = false
+                onRecorderStartForTest?.invoke()
+                finishStart(forcedStart ?: recorder.start())
+            }
+        }
+    }
+
+    private fun finishStart(started: StartResult) {
         when (started) {
             StartResult.Ok -> beginRecordingUi()
             StartResult.NoPermission -> exec(
@@ -300,6 +357,7 @@ class DictationService : AccessibilityService(), RecognitionListener, SharedPref
 
     private fun stopRecording(cancel: Boolean): Recording? {
         handler.removeCallbacks(limitTick)
+        startPending = false // микрофон ещё не открывали: открывать уже не нужно
         if (!recording) return null
         recording = false
         return if (cancel) {
@@ -347,6 +405,8 @@ class DictationService : AccessibilityService(), RecognitionListener, SharedPref
             exec(machine.discarded(command.jobId))
             return
         }
+        // отпускание: запись правда ушла в распознавание (не тап, не тишина, не обрыв)
+        haptic(HapticKind.Release)
         worker.submit(command.jobId, samples)
     }
 
@@ -422,6 +482,25 @@ class DictationService : AccessibilityService(), RecognitionListener, SharedPref
         windowManager.defaultDisplay.getRealMetrics(metrics)
         screenW = metrics.widthPixels
         screenH = metrics.heightPixels
+        safe = readSafeArea()
+    }
+
+    /** Куда кнопку ставить нельзя: строка состояния, вырез камеры, жестовая панель или кнопки навигации. */
+    private fun readSafeArea(): SafeArea {
+        if (Build.VERSION.SDK_INT >= 30) {
+            return runCatching {
+                val insets = windowManager.currentWindowMetrics.windowInsets.getInsetsIgnoringVisibility(
+                    WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout(),
+                )
+                SafeArea(insets.left, insets.top, insets.right, insets.bottom)
+            }.getOrDefault(SafeArea.NONE)
+        }
+        return SafeArea(0, systemDimen("status_bar_height"), 0, systemDimen("navigation_bar_height"))
+    }
+
+    private fun systemDimen(name: String): Int {
+        val id = resources.getIdentifier(name, "dimen", "android")
+        return if (id > 0) resources.getDimensionPixelSize(id) else 0
     }
 
     private fun baseParams(width: Int, height: Int, touchable: Boolean): WindowManager.LayoutParams {
@@ -443,12 +522,14 @@ class DictationService : AccessibilityService(), RecognitionListener, SharedPref
     private fun showButton() {
         if (button != null) return
         readScreen()
-        val point = ButtonPosition.load(store, screenW, screenH, buttonSize)
+        val point = ButtonPosition.load(store, screenW, screenH, buttonSize, safe)
         val view = FloatingButtonView(this)
         view.touchListener = ::onButtonTouch
-        val params = baseParams(buttonSize, buttonSize, touchable = true).apply {
-            x = point.x
-            y = point.y
+        // окно больше кнопки на поле под волны: ставим его так, чтобы сама кнопка стояла в point
+        val window = FloatingButtonView.windowPx(this)
+        val params = baseParams(window, window, touchable = true).apply {
+            x = point.x - halo
+            y = point.y - halo
         }
         val tag = LabelView(this).apply { visibility = android.view.View.GONE }
         val tagParams = baseParams(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, false)
@@ -476,6 +557,7 @@ class DictationService : AccessibilityService(), RecognitionListener, SharedPref
         handler.removeCallbacks(levelTick)
         handler.removeCallbacks(gestureTick)
         recording = false
+        startPending = false
         touching = false
         removeWindows()
         state = ButtonState.Idle
@@ -523,9 +605,12 @@ class DictationService : AccessibilityService(), RecognitionListener, SharedPref
         val width = tag.measuredWidth
         val height = tag.measuredHeight
         val gap = Math.round(8 * resources.displayMetrics.density)
-        params.x = (anchor.x + buttonSize / 2 - width / 2).coerceIn(gap, maxOf(gap, screenW - width - gap))
-        val above = anchor.y - height - gap
-        params.y = if (above >= gap) above else anchor.y + buttonSize + gap
+        // подпись стоит у самой кнопки, а не у края окна с полем под волны
+        val buttonX = anchor.x + halo
+        val buttonY = anchor.y + halo
+        params.x = (buttonX + buttonSize / 2 - width / 2).coerceIn(gap, maxOf(gap, screenW - width - gap))
+        val above = buttonY - height - gap
+        params.y = if (above >= gap) above else buttonY + buttonSize + gap
         runCatching { windowManager.updateViewLayout(tag, params) }
     }
 
@@ -538,19 +623,26 @@ class DictationService : AccessibilityService(), RecognitionListener, SharedPref
             MotionEvent.ACTION_DOWN -> {
                 touching = true
                 dragged = false
+                // отклик — первым делом, до экрана, жеста и микрофона: кнопка отзывается сразу
+                button?.press(true)
+                haptic(HapticKind.Press)
                 readScreen()
-                val cx = params.x + buttonSize / 2f
-                val cy = params.y + buttonSize / 2f
-                runGestures(gestures.down(event.rawX, event.rawY, t, cx, cy))
+                val cx = params.x + (buttonSize + 2 * halo) / 2f
+                val cy = params.y + (buttonSize + 2 * halo) / 2f
+                // на галочке касание не пишет сразу: тап вставляет текст, удержание начинает запись
+                val instant = state !is ButtonState.Confirm
+                runGestures(gestures.down(event.rawX, event.rawY, t, cx, cy, instant))
                 scheduleGestureTick()
             }
             MotionEvent.ACTION_MOVE -> runGestures(gestures.move(event.rawX, event.rawY, t))
             MotionEvent.ACTION_UP -> {
                 runGestures(gestures.up(event.rawX, event.rawY, t))
+                button?.press(false)
                 endTouch()
             }
             MotionEvent.ACTION_CANCEL -> {
                 runGestures(gestures.cancel(t))
+                button?.press(false)
                 endTouch()
             }
         }
@@ -561,7 +653,7 @@ class DictationService : AccessibilityService(), RecognitionListener, SharedPref
         touching = false
         handler.removeCallbacks(gestureTick)
         if (dragged) {
-            buttonParams?.let { ButtonPosition.save(store, ButtonPoint(it.x, it.y)) }
+            buttonParams?.let { ButtonPosition.save(store, ButtonPoint(it.x + halo, it.y + halo)) }
         }
     }
 
@@ -586,13 +678,14 @@ class DictationService : AccessibilityService(), RecognitionListener, SharedPref
         val params = buttonParams ?: return
         dragged = true
         val moved = ButtonPosition.clamp(
-            ButtonPoint(params.x + Math.round(dx), params.y + Math.round(dy)),
+            ButtonPoint(params.x + halo + Math.round(dx), params.y + halo + Math.round(dy)),
             screenW,
             screenH,
             buttonSize,
+            safe,
         )
-        params.x = moved.x
-        params.y = moved.y
+        params.x = moved.x - halo
+        params.y = moved.y - halo
         runCatching { windowManager.updateViewLayout(view, params) }
         placeLabel()
     }
@@ -620,12 +713,26 @@ class DictationService : AccessibilityService(), RecognitionListener, SharedPref
     /** Центр кнопки на экране; `null`, если кнопки нет. */
     fun buttonCenter(): Point? {
         val params = buttonParams ?: return null
-        return Point(params.x + buttonSize / 2, params.y + buttonSize / 2)
+        return Point(params.x + halo + buttonSize / 2, params.y + halo + buttonSize / 2)
+    }
+
+    /** Для проверок: касание кнопки так, как его отдало бы окно. */
+    internal fun touchForTest(event: MotionEvent): Boolean = onButtonTouch(event)
+
+    /** Для проверок: запись «начинается» с этим исходом, не трогая микрофон; `null` — по-настоящему. */
+    internal fun hooksForTest(onStart: (() -> Unit)?, hapticLog: MutableList<HapticKind>?) {
+        onRecorderStartForTest = onStart
+        hapticLogForTest = hapticLog
+    }
+
+    /** Для проверок: кнопка сейчас проседает под пальцем. */
+    internal fun buttonPressedForTest(): Boolean = button?.pressedDown == true
+
+    internal fun forceStartForTest(result: StartResult?) {
+        forcedStart = result
     }
 
     companion object {
-        private const val VIBRATE_MS = 30L
-
         @Volatile
         var instance: DictationService? = null
             private set

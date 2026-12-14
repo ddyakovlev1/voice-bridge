@@ -44,6 +44,17 @@ class ThemeTest {
     }
 
     @Test
+    fun rippleAndPressTokensMatchTheSpec() {
+        assertEquals(600L, Theme.RIPPLE_PERIOD_MS)
+        assertEquals(1400L, Theme.RIPPLE_LIFE_MS)
+        assertEquals(0.2f, Theme.RIPPLE_GROW)
+        assertEquals(0.92f, Theme.PRESS_SCALE)
+        assertEquals(90L, Theme.DURATION_PRESS)
+        assertEquals(1.03f, Theme.BREATH_SCALE)
+        assertEquals(1600L, Theme.BREATH_PERIOD_MS)
+    }
+
+    @Test
     fun hexColorsLiveOnlyInThemeKt() {
         val hex = Regex("#[0-9a-fA-F]{6}\\b|#[0-9a-fA-F]{8}\\b|0x[0-9a-fA-F]{8}", RegexOption.IGNORE_CASE)
         val root = File("src/main")

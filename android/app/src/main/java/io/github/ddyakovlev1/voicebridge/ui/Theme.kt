@@ -52,6 +52,19 @@ object Theme {
     const val DURATION_FLIP = 380L
     const val DURATION_SPIN = 750L
 
+    // волны, проседание и дыхание плавающей кнопки
+    const val RIPPLE_PERIOD_MS = 600L // новое кольцо
+    const val RIPPLE_LIFE_MS = 1400L // жизнь кольца
+    const val RIPPLE_GROW = 0.2f // до +20 % стороны кнопки
+    const val RIPPLE_STROKE_DP = 1.5f
+    const val PRESS_SCALE = 0.92f // кнопка под пальцем
+    const val DURATION_PRESS = 90L // проседание
+    const val DURATION_RELEASE = 260L // пружина обратно
+    const val RELEASE_OVERSHOOT = 3.5f // сила «перелёта» пружины
+    const val BREATH_SCALE = 1.03f // дыхание при загрузке и распознавании
+    const val BREATH_PERIOD_MS = 1600L
+    const val DURATION_BREATH_FADE = 220L // дыхание проявляется и затихает плавно
+
     // кривые cubic-bezier (x1, y1, x2, y2)
     val EASE_OUT = floatArrayOf(0.5f, 1f, 0.89f, 1f)
     val EASE_IN_OUT = floatArrayOf(0.65f, 0f, 0.35f, 1f)

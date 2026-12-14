@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/ddyakovlev1/voice-bridge/releases/latest"><img src="https://img.shields.io/badge/Windows-v1.0.3-ff7a1a?style=flat-square" alt="Latest Windows release"></a>
-  <a href="https://github.com/ddyakovlev1/voice-bridge/releases/tag/android-v1.0.1"><img src="https://img.shields.io/badge/Android-v1.0.1-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android v1.0.1"></a>
+  <a href="https://github.com/ddyakovlev1/voice-bridge/releases/tag/android-v1.0.2"><img src="https://img.shields.io/badge/Android-v1.0.2-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android v1.0.2"></a>
   <img src="https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078D6?style=flat-square&logo=windows&logoColor=white" alt="Windows 10/11 x64">
   <img src="https://img.shields.io/badge/Rust-2024-000000?style=flat-square&logo=rust&logoColor=white" alt="Rust 2024">
   <a href="LICENSE"><img src="https://img.shields.io/github/license/ddyakovlev1/voice-bridge?style=flat-square&color=3dd16a" alt="MIT"></a>
@@ -129,13 +129,13 @@ The same dictation on a phone: put the cursor in a field of any app and a rounde
 
 **Install**
 
-1. Download `voice-bridge-android-1.0.1.apk` from the [Android release page](https://github.com/ddyakovlev1/voice-bridge/releases/tag/android-v1.0.1) and open the file on the phone. Android 8 or newer, 64-bit phone. If the system asks, allow installing from that source.
+1. Download `voice-bridge-android-1.0.2.apk` from the [Android release page](https://github.com/ddyakovlev1/voice-bridge/releases/tag/android-v1.0.2) and open the file on the phone. Android 8 or newer, 64-bit phone. If the system asks, allow installing from that source.
 2. Open Voice Bridge. The screen shows two steps:
    - **Microphone** — tap "Turn on" and allow audio recording.
    - **Accessibility service** — tap "Turn on", pick "Voice Bridge" in the list and switch it on. This is how the button is drawn over other apps and the text is inserted into fields. On Android 13 and newer, if the switch is grey: Settings → Apps → Voice Bridge → ⋮ menu → "Allow restricted settings", then try again.
 3. Put the cursor in a field (the "Try it" field on the settings screen works too) and the button appears. Drag it anywhere; it remembers the place.
 
-**Settings:** insert mode (with a checkmark by default, or direct), interface language, unloading the model from memory after 10 idle minutes. There is no button in password fields. Moving your finger far from the button while recording cancels it. If a field refuses the insert, the text is copied to the clipboard. To build the APK yourself: `powershell -ExecutionPolicy Bypass -File build-android.ps1` (after `setup.ps1`); the result is `dist\voice-bridge.apk`.
+**Settings:** insert mode (with a checkmark by default, or direct), interface language, unloading the model from memory after 10 idle minutes, vibration on press (off by default: a firm "click" on touch and a light "tick" on release). Recording starts the instant you touch the button, and waves spread around it in time with your voice; if you start dragging right away, the button simply moves. There is no button in password fields. Moving your finger far from the button while recording cancels it. If a field refuses the insert, the text is copied to the clipboard. To build the APK yourself: `powershell -ExecutionPolicy Bypass -File build-android.ps1` (after `setup.ps1`); the result is `dist\voice-bridge.apk`.
 
 ## How it works
 

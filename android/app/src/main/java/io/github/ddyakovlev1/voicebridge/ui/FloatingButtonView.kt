@@ -6,10 +6,13 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
+import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
-import android.view.animation.LinearInterpolator
+import android.view.animation.OvershootInterpolator
 import android.view.animation.PathInterpolator
+import kotlin.math.PI
+import kotlin.math.cos
 import io.github.ddyakovlev1.voicebridge.dictation.ButtonState
 import io.github.ddyakovlev1.voicebridge.lang.Lang
 
@@ -18,6 +21,11 @@ import io.github.ddyakovlev1.voicebridge.lang.Lang
  * не идёт; 8 столбиков громкости (новое справа, старые бледнее) во время записи; вращающаяся дуга
  * при загрузке модели и распознавании; галочка, когда текст ждёт подтверждения; значок ошибки.
  * Подписи рисует [LabelView] рядом, в отдельном окне. Касания отдаёт [touchListener].
+ *
+ * Вид больше самой кнопки на поле [haloPx] с каждой стороны: в нём расходятся волны записи
+ * ([Ripples], до +20 % стороны). Кнопка проседает под пальцем ([press]), пружинит при отпускании
+ * и «дышит» при загрузке и распознавании. Кадры идут только пока что-то движется; при выключенных
+ * системных анимациях волн и дыхания нет, проседание мгновенное.
  */
 class FloatingButtonView(context: Context) : View(context) {
     /** Получает сырые касания; результат — «касание обработано». */
@@ -36,6 +44,8 @@ class FloatingButtonView(context: Context) : View(context) {
         }
 
     private val density = resources.displayMetrics.density
+    private val side = sizePx(context).toFloat()
+    private val halo = haloPx(context).toFloat()
     private val history = FloatArray(Theme.BARS)
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -66,15 +76,65 @@ class FloatingButtonView(context: Context) : View(context) {
         }
     }
 
+    // волны записи
+    private val ripples = Ripples(Theme.RIPPLE_PERIOD_MS, Theme.RIPPLE_LIFE_MS, Theme.RIPPLE_GROW)
+    private var rippling = false
+
+    // проседание под пальцем и пружина
+    private var pressScale = 1f
+    private var pressAnim: ValueAnimator? = null
+
+    /** Палец на кнопке (последний вызов [press]). */
+    var pressedDown = false
+        private set
+
+    // дыхание: вес 0..1 плавно проявляется и затихает, фаза идёт от начала
+    private var breathWeight = 0f
+    private var breathOn = false
+    private var breathStart = 0L
+    private var breathFade: ValueAnimator? = null
+
     init {
         contentDescription = Lang.tr("Диктовка Voice Bridge", "Voice Bridge dictation")
     }
 
-    /** Громкость очередного окна записи, 0..1: столбики сдвигаются влево. */
+    /** Громкость очередного окна записи, 0..1: столбики сдвигаются влево, волны ярче. */
     fun pushLevel(level: Float) {
         history.copyInto(history, 0, 1, history.size)
         history[history.size - 1] = level.coerceIn(0f, 1f)
+        if (rippling) ripples.level(level, SystemClock.uptimeMillis())
         if (state is ButtonState.Recording) invalidate()
+    }
+
+    /**
+     * Палец лёг на кнопку ([down] = true) или поднялся: кнопка проседает за [Theme.DURATION_PRESS]
+     * и пружинит обратно с лёгким перелётом.
+     */
+    fun press(down: Boolean) {
+        pressedDown = down
+        pressAnim?.cancel()
+        pressAnim = null
+        val from = pressScale
+        val to = if (down) Theme.PRESS_SCALE else 1f
+        if (from == to) return
+        if (!ValueAnimator.areAnimatorsEnabled() || !isAttachedToWindow) {
+            pressScale = to
+            invalidate()
+            return
+        }
+        pressAnim = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = if (down) Theme.DURATION_PRESS else Theme.DURATION_RELEASE
+            interpolator = if (down) {
+                PathInterpolator(Theme.EASE_OUT[0], Theme.EASE_OUT[1], Theme.EASE_OUT[2], Theme.EASE_OUT[3])
+            } else {
+                OvershootInterpolator(Theme.RELEASE_OVERSHOOT)
+            }
+            addUpdateListener {
+                pressScale = from + (to - from) * (it.animatedValue as Float)
+                invalidate()
+            }
+            start()
+        }
     }
 
     private fun onKindChanged() {
@@ -87,6 +147,40 @@ class FloatingButtonView(context: Context) : View(context) {
         }
         val checked = s is ButtonState.Confirm || (s is ButtonState.Message && !s.isError)
         if (checked) popper.start() else pop = 1f
+        syncMotion()
+    }
+
+    /** Волны и дыхание — по состоянию; без системных анимаций их нет. */
+    private fun syncMotion() {
+        val animate = ValueAnimator.areAnimatorsEnabled() && isAttachedToWindow
+        val wantRipples = animate && state is ButtonState.Recording
+        if (wantRipples && !rippling) {
+            ripples.start(SystemClock.uptimeMillis())
+        } else if (!wantRipples && rippling) {
+            ripples.stop()
+        }
+        rippling = wantRipples
+        val s = state
+        val wantBreath = animate && (s is ButtonState.Loading || s is ButtonState.Processing)
+        if (wantBreath != breathOn) {
+            breathOn = wantBreath
+            if (wantBreath) breathStart = SystemClock.uptimeMillis()
+            fadeBreathTo(if (wantBreath) 1f else 0f)
+        }
+    }
+
+    private fun fadeBreathTo(target: Float) {
+        breathFade?.cancel()
+        val from = breathWeight
+        if (from == target) return
+        breathFade = ValueAnimator.ofFloat(from, target).apply {
+            duration = Theme.DURATION_BREATH_FADE
+            addUpdateListener {
+                breathWeight = it.animatedValue as Float
+                invalidate()
+            }
+            start()
+        }
     }
 
     override fun onAttachedToWindow() {
@@ -97,26 +191,72 @@ class FloatingButtonView(context: Context) : View(context) {
     override fun onDetachedFromWindow() {
         spinner.cancel()
         popper.cancel()
+        pressAnim?.cancel()
+        breathFade?.cancel()
+        breathWeight = 0f
+        breathOn = false
+        pressScale = 1f
+        rippling = false
         super.onDetachedFromWindow()
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        val size = sizePx(context)
+        val size = windowPx(context)
         setMeasuredDimension(size, size)
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean = touchListener?.invoke(event) ?: false
 
     override fun onDraw(canvas: Canvas) {
+        val now = SystemClock.uptimeMillis()
+        val mid = width / 2f
+        if (rippling || ripples.active) drawRipples(canvas, mid, now)
+
+        // проседание и дыхание: масштаб вокруг центра кнопки, а не окна
+        val breath = if (breathWeight > 0f) {
+            val phase = ((now - breathStart) % Theme.BREATH_PERIOD_MS).toFloat() / Theme.BREATH_PERIOD_MS
+            1f + (Theme.BREATH_SCALE - 1f) * breathWeight * (0.5f - 0.5f * cos(2.0 * PI * phase).toFloat())
+        } else {
+            1f
+        }
+        val scale = pressScale * breath
+        canvas.save()
+        canvas.scale(scale, scale, mid, mid)
+        canvas.translate(halo, halo)
+        drawButton(canvas)
+        canvas.restore()
+
+        // кадры — только пока что-то движется; в покое ничего не планируем
+        if (ripples.active || breathWeight > 0f) postInvalidateOnAnimation()
+    }
+
+    /** Кольца от края кнопки наружу: рамка кнопки растёт до +[Theme.RIPPLE_GROW] и гаснет. */
+    private fun drawRipples(canvas: Canvas, mid: Float, now: Long) {
+        val inset = dp(FRAME_INSET_DP)
+        val half = side / 2f - inset
+        stroke.strokeWidth = dp(Theme.RIPPLE_STROKE_DP)
+        stroke.color = Theme.ACCENT
+        for (ring in ripples.rings(now)) {
+            val h = half * ring.scale
+            rect.set(mid - h, mid - h, mid + h, mid + h)
+            stroke.alpha = (255 * ring.alpha).toInt()
+            val corner = dp(Theme.BUTTON_RADIUS.toFloat()) * ring.scale
+            canvas.drawRoundRect(rect, corner, corner, stroke)
+        }
+        stroke.alpha = 255
+    }
+
+    /** Сама кнопка в квадрате `side`; канва уже сдвинута на [halo]. */
+    private fun drawButton(canvas: Canvas) {
         val s = state
-        val cx = width / 2f
-        val cy = height / 2f
+        val cx = side / 2f
+        val cy = side / 2f
         val corner = dp(Theme.BUTTON_RADIUS.toFloat())
 
         // подложка и обводка — по одному прямоугольнику. Отступ = половина самой толстой обводки
-        // (2 dp при записи) + 0.5 dp: внешний край обводки не ближе 0.5 dp к краю вида при любой толщине.
+        // (2 dp при записи) + 0.5 dp: внешний край обводки не ближе 0.5 dp к краю кнопки при любой толщине.
         val inset = dp(FRAME_INSET_DP)
-        rect.set(inset, inset, width - inset, height - inset)
+        rect.set(inset, inset, side - inset, side - inset)
         fill.color = if (s is ButtonState.Confirm) Theme.ACCENT_FILL else Theme.SURFACE
         canvas.drawRoundRect(rect, corner, corner, fill)
         stroke.strokeWidth = dp(if (s is ButtonState.Recording) 2f else 1f)
@@ -214,6 +354,17 @@ class FloatingButtonView(context: Context) : View(context) {
         /** Отступ подложки и обводки от края вида, dp: половина толщины 2 dp + 0.5 dp запаса. */
         private const val FRAME_INSET_DP = 1.5f
 
+        /** Поле вокруг кнопки под волны, dp: толщина линии волны и запас. */
+        private const val HALO_EXTRA_DP = 2
+
+        /** Сторона самой кнопки, px. */
         fun sizePx(context: Context): Int = Math.round(DIAMETER_DP * context.resources.displayMetrics.density)
+
+        /** Поле вокруг кнопки с каждой стороны, px: волна растёт на 20 % стороны, то есть на 10 % с каждого края. */
+        fun haloPx(context: Context): Int =
+            Math.ceil(Theme.RIPPLE_GROW / 2.0 * sizePx(context)).toInt() + Math.round(HALO_EXTRA_DP * context.resources.displayMetrics.density)
+
+        /** Сторона окна кнопки: кнопка и поле для волн. */
+        fun windowPx(context: Context): Int = sizePx(context) + 2 * haloPx(context)
     }
 }

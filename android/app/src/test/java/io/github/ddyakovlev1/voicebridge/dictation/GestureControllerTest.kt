@@ -125,4 +125,70 @@ class GestureControllerTest {
         assertEquals(emptyList(), c.tick(1200))
         assertEquals(listOf(Gesture.HoldStart), c.tick(1300))
     }
+
+    // ---- мгновенный режим: касание сразу пишет ----
+
+    @Test
+    fun instantTouchStartsRecordingOnDownWithoutDelay() {
+        val c = controller()
+        assertEquals(listOf(Gesture.HoldStart), c.down(100f, 100f, 0, instant = true))
+        assertEquals(emptyList(), c.tick(300)) // повторно не стартует
+        assertNull(c.deadline()) // таймер жесту не нужен
+        assertEquals(listOf(Gesture.HoldEnd), c.up(100f, 100f, 900))
+    }
+
+    @Test
+    fun instantTouchMovingPastSlopEarlyDropsRecordingAndDrags() {
+        val c = controller()
+        c.down(100f, 100f, 0, instant = true)
+        assertEquals(emptyList(), c.move(105f, 100f, 100)) // в пределах порога
+        assertEquals(
+            listOf(Gesture.HoldCancel, Gesture.DragBy(20f, 0f)),
+            c.move(120f, 100f, 249), // последняя миллисекунда окна, считая от касания
+        )
+        assertEquals(listOf(Gesture.DragBy(10f, 10f)), c.move(130f, 110f, 260)) // дальше только перетаскивание
+        assertEquals(emptyList(), c.up(130f, 110f, 600)) // отпускание не пишет и не вставляет
+    }
+
+    @Test
+    fun instantTouchMovingAfterTheWindowKeepsRecording() {
+        val c = controller()
+        c.down(100f, 100f, 0, instant = true)
+        assertEquals(emptyList(), c.move(130f, 100f, 250)) // окно закрыто: это дрожь пальца при записи
+        assertEquals(listOf(Gesture.HoldEnd), c.up(130f, 100f, 500))
+    }
+
+    @Test
+    fun instantRecordingStillCancelsFarFromTheButton() {
+        val c = controller()
+        c.down(100f, 100f, 0, instant = true)
+        assertEquals(emptyList(), c.move(100f, 100f, 400))
+        assertEquals(emptyList(), c.move(248f, 100f, 410)) // 148 < 150
+        assertEquals(listOf(Gesture.HoldCancel), c.move(252f, 100f, 420))
+        assertEquals(emptyList(), c.up(252f, 100f, 430))
+    }
+
+    @Test
+    fun systemCancelOfInstantRecordingEndsItAsHoldCancel() {
+        val c = controller()
+        c.down(100f, 100f, 0, instant = true)
+        assertEquals(listOf(Gesture.HoldCancel), c.cancel(50))
+    }
+
+    @Test
+    fun nonInstantTouchStaysTheOldGesture() {
+        val c = controller()
+        assertEquals(emptyList(), c.down(100f, 100f, 0, instant = false))
+        assertEquals(listOf(Gesture.Tap), c.up(100f, 100f, 100))
+    }
+
+    @Test
+    fun touchAfterInstantDragStartsFresh() {
+        val c = controller()
+        c.down(0f, 0f, 0, instant = true)
+        c.move(50f, 0f, 20)
+        c.up(50f, 0f, 30)
+        assertEquals(listOf(Gesture.HoldStart), c.down(0f, 0f, 1000, instant = true))
+        assertEquals(listOf(Gesture.HoldEnd), c.up(0f, 0f, 1500))
+    }
 }

@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/ddyakovlev1/voice-bridge/releases/latest"><img src="https://img.shields.io/badge/Windows-v1.0.3-ff7a1a?style=flat-square" alt="Последний выпуск для Windows"></a>
-  <a href="https://github.com/ddyakovlev1/voice-bridge/releases/tag/android-v1.0.1"><img src="https://img.shields.io/badge/Android-v1.0.1-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android v1.0.1"></a>
+  <a href="https://github.com/ddyakovlev1/voice-bridge/releases/tag/android-v1.0.2"><img src="https://img.shields.io/badge/Android-v1.0.2-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android v1.0.2"></a>
   <img src="https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078D6?style=flat-square&logo=windows&logoColor=white" alt="Windows 10/11 x64">
   <img src="https://img.shields.io/badge/Rust-2024-000000?style=flat-square&logo=rust&logoColor=white" alt="Rust 2024">
   <a href="LICENSE"><img src="https://img.shields.io/github/license/ddyakovlev1/voice-bridge?style=flat-square&color=3dd16a" alt="MIT"></a>
@@ -128,13 +128,13 @@ Get-Content out.txt
 
 **Установка**
 
-1. Скачайте `voice-bridge-android-1.0.1.apk` со [страницы выпуска Android](https://github.com/ddyakovlev1/voice-bridge/releases/tag/android-v1.0.1) и откройте файл на телефоне. Нужен Android 8 или новее, 64-битный телефон. Если система спросит, разрешите установку из этого источника.
+1. Скачайте `voice-bridge-android-1.0.2.apk` со [страницы выпуска Android](https://github.com/ddyakovlev1/voice-bridge/releases/tag/android-v1.0.2) и откройте файл на телефоне. Нужен Android 8 или новее, 64-битный телефон. Если система спросит, разрешите установку из этого источника.
 2. Откройте Voice Bridge. На экране два шага:
    - **Микрофон** — нажмите «Включить» и разрешите запись звука.
    - **Служба специальных возможностей** — нажмите «Включить», в списке выберите «Voice Bridge» и включите её. Так кнопка показывается поверх других приложений и вставляет текст в поля. На Android 13 и новее, если переключатель серый: Настройки → Приложения → Voice Bridge → меню ⋮ → «Разрешить ограниченные настройки», затем повторите.
 3. Поставьте курсор в поле (можно в поле «Попробовать» на самом экране настроек) — появится кнопка. Её можно перетащить куда угодно: запомнится.
 
-**Настройки:** режим вставки (с галочкой — по умолчанию, или сразу), язык интерфейса, выгрузка модели из памяти после 10 минут простоя. В полях паролей кнопки нет. Если уйти пальцем далеко от кнопки во время записи, запись отменится. Если поле не принимает вставку, текст копируется в буфер обмена. Собрать APK самому: `powershell -ExecutionPolicy Bypass -File build-android.ps1` (после `setup.ps1`), готовый файл — `dist\voice-bridge.apk`.
+**Настройки:** режим вставки (с галочкой — по умолчанию, или сразу), язык интерфейса, выгрузка модели из памяти после 10 минут простоя, вибрация при нажатии (по умолчанию выключена: плотный «клик» при касании и лёгкий «тик» при отпускании). Запись начинается в тот же миг, как коснулись кнопки, а вокруг неё расходятся волны в такт голосу; если сразу повести пальцем, кнопка просто перетаскивается. В полях паролей кнопки нет. Если уйти пальцем далеко от кнопки во время записи, запись отменится. Если поле не принимает вставку, текст копируется в буфер обмена. Собрать APK самому: `powershell -ExecutionPolicy Bypass -File build-android.ps1` (после `setup.ps1`), готовый файл — `dist\voice-bridge.apk`.
 
 ## Как это работает
 

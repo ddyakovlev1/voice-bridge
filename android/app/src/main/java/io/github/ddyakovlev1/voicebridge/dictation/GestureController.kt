@@ -6,9 +6,13 @@ import kotlin.math.hypot
  * Жест кнопки: чистая логика без Android. Время — миллисекунды от любой общей точки,
  * координаты — экранные пиксели; по образцу `hotkey::Recognizer` программы для ПК.
  *
- * Касание: сдвиг дальше `touchSlopPx` до [HOLD_DELAY_MS] — перетаскивание, запись не начнётся;
+ * Обычное касание: сдвиг дальше `touchSlopPx` до [HOLD_DELAY_MS] — перетаскивание, запись не начнётся;
  * удержание на месте [HOLD_DELAY_MS] — запись; во время записи уход дальше 1,5 диаметра
  * от центра кнопки — отмена. Службе нужно звать [tick] к моменту [deadline].
+ *
+ * Мгновенное касание (`instant`): запись начинается на самом `down`. Если палец в первые
+ * [DRAG_WINDOW_MS] сдвинулся дальше порога — это перетаскивание: начатая запись выбрасывается
+ * ([Gesture.HoldCancel]), кнопка едет за пальцем. Дальше окна — как обычная запись.
  */
 class GestureController(private val touchSlopPx: Float, private val buttonDiameterPx: Float) {
     private enum class Phase { IDLE, PRESSED, DRAGGING, RECORDING }
@@ -21,10 +25,13 @@ class GestureController(private val touchSlopPx: Float, private val buttonDiamet
     private var lastY = 0f
     private var centerX = 0f
     private var centerY = 0f
+    private var instant = false
 
-    /** [centerX], [centerY] — центр кнопки; по умолчанию точка касания. */
-    fun down(x: Float, y: Float, t: Long, centerX: Float = x, centerY: Float = y): List<Gesture> {
-        phase = Phase.PRESSED
+    /**
+     * [centerX], [centerY] — центр кнопки; по умолчанию точка касания. [instant] — начать запись
+     * сразу, а не через [HOLD_DELAY_MS].
+     */
+    fun down(x: Float, y: Float, t: Long, centerX: Float = x, centerY: Float = y, instant: Boolean = false): List<Gesture> {
         downAt = t
         downX = x
         downY = y
@@ -32,6 +39,12 @@ class GestureController(private val touchSlopPx: Float, private val buttonDiamet
         lastY = y
         this.centerX = centerX
         this.centerY = centerY
+        this.instant = instant
+        if (instant) {
+            phase = Phase.RECORDING
+            return listOf(Gesture.HoldStart)
+        }
+        phase = Phase.PRESSED
         return emptyList()
     }
 
@@ -53,7 +66,14 @@ class GestureController(private val touchSlopPx: Float, private val buttonDiamet
                 lastX = x
                 lastY = y
             }
-            Phase.RECORDING -> if (hypot(x - centerX, y - centerY) > CANCEL_DISTANCE_FACTOR * buttonDiameterPx) {
+            Phase.RECORDING -> if (instant && t - downAt < DRAG_WINDOW_MS && hypot(x - downX, y - downY) > touchSlopPx) {
+                // сразу повёл пальцем: это не запись, а перетаскивание
+                phase = Phase.DRAGGING
+                out += Gesture.HoldCancel
+                out += Gesture.DragBy(x - lastX, y - lastY)
+                lastX = x
+                lastY = y
+            } else if (hypot(x - centerX, y - centerY) > CANCEL_DISTANCE_FACTOR * buttonDiameterPx) {
                 phase = Phase.IDLE
                 out += Gesture.HoldCancel
             }
@@ -95,6 +115,9 @@ class GestureController(private val touchSlopPx: Float, private val buttonDiamet
 
     companion object {
         const val HOLD_DELAY_MS = 300L
+
+        /** В мгновенном режиме сдвиг в первые столько миллисекунд — перетаскивание. */
+        const val DRAG_WINDOW_MS = 250L
         const val CANCEL_DISTANCE_FACTOR = 1.5f
     }
 }
