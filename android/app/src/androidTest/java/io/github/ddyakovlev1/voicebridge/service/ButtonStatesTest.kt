@@ -93,6 +93,15 @@ class ButtonStatesTest {
     }
 
     @Test
+    fun aMicrophoneThatDiedBeforeTheReleaseSaysSoInsteadOfRecognizing() {
+        val state = stateAfter { service().dictateSamples(FloatArray(16000) { 0.3f }, micFailed = true) }
+        assertTrue("ожидалось сообщение, а не $state", state is ButtonState.Message)
+        state as ButtonState.Message
+        assertTrue(state.isError)
+        assertEquals("Микрофон перестал записывать", state.text)
+    }
+
+    @Test
     fun noPermissionKeepsItsMessageOnTheButton() {
         val state = stateAfter { service().dictateSamples(FloatArray(16000) { 0.3f }, StartResult.NoPermission) }
         assertTrue("ожидалось сообщение, а не $state", state is ButtonState.Message)

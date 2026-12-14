@@ -7,6 +7,9 @@ import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
 
+/** Записанное и был ли сбой чтения микрофона до остановки. */
+class Recording(val samples: FloatArray, val failed: Boolean)
+
 /** Чем кончилась попытка начать запись. */
 enum class StartResult { Ok, NoPermission, Busy }
 
@@ -19,7 +22,7 @@ class Recorder(private val context: Context) {
     private val lock = Any()
     private var record: AudioRecord? = null
     private var thread: Thread? = null
-    private var samples = FloatArray(SAMPLE_RATE * 10)
+    private var samples = FloatArray(INITIAL_SAMPLES)
     private var count = 0
 
     @Volatile
@@ -30,6 +33,10 @@ class Recorder(private val context: Context) {
 
     @Volatile
     private var failed = false
+
+    /** Остановку попросил сам [Recorder]: ошибки чтения после этого — следствие, а не сбой. */
+    @Volatile
+    private var stopRequested = false
 
     fun start(): StartResult {
         if (running) return StartResult.Busy
@@ -80,6 +87,7 @@ class Recorder(private val context: Context) {
         synchronized(lock) { count = 0 }
         level = 0f
         failed = false
+        stopRequested = false
         record = audio
         running = true
         thread = Thread(
@@ -95,12 +103,12 @@ class Recorder(private val context: Context) {
     /** Громкость последнего окна, 0..1. */
     fun level(): Float = level
 
-    /** Останавливает запись и отдаёт всё записанное (16 кГц, моно). */
-    fun finish(): FloatArray {
+    /** Останавливает запись и отдаёт всё записанное (16 кГц, моно) и признак сбоя микрофона. */
+    fun finish(): Recording {
         stop()
         synchronized(lock) {
-            val out = samples.copyOf(count)
-            count = 0
+            val out = Recording(samples.copyOf(count), failed)
+            reset()
             return out
         }
     }
@@ -108,27 +116,45 @@ class Recorder(private val context: Context) {
     /** Останавливает запись и выбрасывает записанное. */
     fun cancel() {
         stop()
-        synchronized(lock) { count = 0 }
+        synchronized(lock) { reset() }
+    }
+
+    /** Запись забыта; буфер, выросший на длинной записи, возвращается к начальному размеру. */
+    private fun reset() {
+        count = 0
+        if (samples.size > INITIAL_SAMPLES) samples = FloatArray(INITIAL_SAMPLES)
     }
 
     private fun stop() {
+        stopRequested = true
         running = false
         val audio = record ?: return
         record = null
         try {
             audio.stop()
         } catch (e: IllegalStateException) {
-            // уже остановлена системой
+            // система уже остановила запись сама (микрофон отобрали): это сбой, а не обычный конец
+            failed = true
         }
         thread?.join(500)
         thread = null
         audio.release()
     }
 
+    /** Для проверок: как будто [stop] уже начался, но микрофон ещё не остановлен. */
+    internal fun requestStopForTest() {
+        stopRequested = true
+        running = false
+    }
+
+    /** Для проверок: сколько отсчётов сейчас вмещает буфер. */
+    internal fun bufferCapacity(): Int = synchronized(lock) { samples.size }
+
     /** Для проверок: гонит цикл чтения по [read] вместо микрофона, как после `start()`. */
     internal fun pumpForTest(read: (FloatArray) -> Int) {
         running = true
         failed = false
+        stopRequested = false
         readLoop(read)
     }
 
@@ -138,8 +164,9 @@ class Recorder(private val context: Context) {
         while (running) {
             val n = read(chunk)
             if (n <= 0) {
-                // нуль или ошибка: если запись не просили остановить, микрофон отвалился
-                if (running) failed = true
+                // нуль или ошибка: если остановку не просили, микрофон отвалился; после нашего stop()
+                // чтение честно отвечает «неверная операция» — это не сбой, а любая другая ошибка — сбой
+                if (!stopRequested || (n < 0 && n != AudioRecord.ERROR_INVALID_OPERATION)) failed = true
                 break
             }
             level = AudioRules.level(if (n == chunk.size) chunk else chunk.copyOf(n))
@@ -158,6 +185,9 @@ class Recorder(private val context: Context) {
 
     private companion object {
         const val SAMPLE_RATE = 16000
+
+        /** Начальный буфер — 10 секунд. */
+        const val INITIAL_SAMPLES = SAMPLE_RATE * 10
 
         /** 50 мс, как окно проверки тишины. */
         const val WINDOW = SAMPLE_RATE / 20

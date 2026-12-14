@@ -138,6 +138,68 @@ class DictationEndToEndTest {
         }
     }
 
+    private fun launchWith(configure: Intent.() -> Unit): ActivityScenario<TestFieldActivity> =
+        ActivityScenario.launch<TestFieldActivity>(
+            Intent(context, TestFieldActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).apply(configure),
+        )
+
+    private fun selectionOf(scenario: ActivityScenario<TestFieldActivity>): Pair<Int, Int> {
+        var selection = 0 to 0
+        scenario.onActivity { selection = it.field.selectionStart to it.field.selectionEnd }
+        return selection
+    }
+
+    @Test
+    fun aFieldThatHandsOutItsHintAsTextGetsOnlyTheRecognizedTextInDirectMode() {
+        launchWith { putExtra(TestFieldActivity.EXTRA_HINT_AS_TEXT, true) }.use { scenario ->
+            waitFor(20_000) { service().buttonCenter() != null }
+            dictate()
+            waitFor(240_000) { fieldText(scenario).isNotEmpty() }
+            assertEquals(EXPECTED, fieldText(scenario))
+        }
+    }
+
+    @Test
+    fun aFieldThatHandsOutItsHintAsTextGetsOnlyTheRecognizedTextAfterTheCheckmark() {
+        settings.insertMode = InsertMode.CONFIRM
+        launchWith { putExtra(TestFieldActivity.EXTRA_HINT_AS_TEXT, true) }.use { scenario ->
+            waitFor(20_000) { service().buttonCenter() != null }
+            dictate()
+            waitFor(240_000) { service().buttonState is ButtonState.Confirm }
+            assertEquals("", fieldText(scenario))
+            tap(service().buttonCenter()!!)
+            waitFor(20_000) { fieldText(scenario).isNotEmpty() }
+            assertEquals(EXPECTED, fieldText(scenario))
+        }
+    }
+
+    @Test
+    fun realTextWithTheCursorAtTheStartIsKeptAndTheRecognizedTextGoesBeforeIt() {
+        launchWith {
+            putExtra(TestFieldActivity.EXTRA_TEXT, "Привет")
+            putExtra(TestFieldActivity.EXTRA_CURSOR, 0)
+        }.use { scenario ->
+            waitFor(20_000) { service().buttonCenter() != null }
+            dictate()
+            waitFor(240_000) { fieldText(scenario) != "Привет" }
+            assertEquals(EXPECTED + "Привет", fieldText(scenario))
+            assertEquals("курсор за вставленным", EXPECTED.length to EXPECTED.length, selectionOf(scenario))
+        }
+    }
+
+    @Test
+    fun aRealWordEqualToTheHintIsNotErasedWhenTheCursorIsAtTheStart() {
+        launchWith {
+            putExtra(TestFieldActivity.EXTRA_TEXT, "Сообщение")
+            putExtra(TestFieldActivity.EXTRA_CURSOR, 0)
+        }.use { scenario ->
+            waitFor(20_000) { service().buttonCenter() != null }
+            dictate()
+            waitFor(240_000) { fieldText(scenario) != "Сообщение" }
+            assertEquals(EXPECTED + "Сообщение", fieldText(scenario))
+        }
+    }
+
     @Test
     fun noButtonInAPasswordField() {
         launch(password = true).use {

@@ -41,19 +41,29 @@ object TextComposer {
     }
 }
 
-/** Какой текст поля считать настоящим: подсказка, отданная службе как текст, — это пустое поле. */
+/** Итог пробы курсора: приняло ли поле выделение за концом отданного текста. */
+enum class Probe { Accepted, Refused }
+
+/**
+ * Какой текст поля считать настоящим. Некоторые приложения (Telegram) отдают подсказку как `text`
+ * и не говорят, что это подсказка; верить `hintText` нельзя, поэтому спрашиваем само поле —
+ * пробой курсора (см. [TextInserter]).
+ */
 object FieldText {
+    /** Нужна ли проба: текст есть, подсказка не объявлена, а курсор не дальше начала. */
+    fun needsProbe(text: CharSequence?, isShowingHint: Boolean, selStart: Int, selEnd: Int): Boolean =
+        !isShowingHint && !text.isNullOrEmpty() && selStart <= 0 && selEnd <= 0
+
     /**
-     * [hint] — подсказка поля (`hintText`). Текст пуст, если система сама сказала, что показана
-     * подсказка, либо текст равен подсказке (без пробелов по краям) и курсор не дальше начала.
-     * Набранное человеком слово, равное подсказке, оставляет курсор после себя — оно сохраняется.
+     * Текст пуст, если система сказала, что показана подсказка, текста нет или проба курсора
+     * отказала (у пустого поля нет места для курсора за отданным текстом). Иначе — текст как есть:
+     * [probe] `null` — пробы не было (курсор дальше начала либо она не нужна).
      */
-    fun current(text: CharSequence?, hint: CharSequence?, isShowingHint: Boolean, selStart: Int, selEnd: Int): String {
+    fun current(text: CharSequence?, isShowingHint: Boolean, selStart: Int, selEnd: Int, probe: Probe?): String {
         if (isShowingHint) return ""
         val value = text?.toString().orEmpty()
-        val hintValue = hint?.toString()?.trim()
-        if (!hintValue.isNullOrEmpty() && value.trim() == hintValue && selStart <= 0 && selEnd <= 0) return ""
-        return value
+        if (value.isEmpty()) return ""
+        return if (probe == Probe.Refused) "" else value
     }
 }
 
@@ -65,9 +75,16 @@ object FieldText {
 object TextInserter {
     fun insert(context: Context, node: AccessibilityNodeInfo, text: String): InsertResult {
         node.refresh()
-        val hint = node.hintText
-        val current = FieldText.current(node.text, hint, node.isShowingHintText, node.textSelectionStart, node.textSelectionEnd)
-        val composed = TextComposer.compose(current, node.textSelectionStart, node.textSelectionEnd, text)
+        val selStart = node.textSelectionStart
+        val selEnd = node.textSelectionEnd
+        val fieldText = node.text
+        val probe = if (FieldText.needsProbe(fieldText, node.isShowingHintText, selStart, selEnd)) {
+            probeCursor(node, fieldText!!.length, selStart, selEnd)
+        } else {
+            null
+        }
+        val current = FieldText.current(fieldText, node.isShowingHintText, selStart, selEnd, probe)
+        val composed = TextComposer.compose(current, selStart, selEnd, text)
         val set = node.performAction(
             AccessibilityNodeInfo.ACTION_SET_TEXT,
             Bundle().apply {
@@ -87,6 +104,27 @@ object TextInserter {
         if (!copy(context, text)) return InsertResult.Failed
         return if (node.performAction(AccessibilityNodeInfo.ACTION_PASTE)) InsertResult.Pasted else InsertResult.Copied
     }
+
+    /**
+     * Проба курсора: просим поставить курсор в конец отданного текста длиной [length]. Поле с
+     * настоящим текстом согласится, пустое (текст — подсказка) откажет или курсор не встанет.
+     * Настоящий текст — курсор возвращается на исходное место ([selStart]/[selEnd], −1 — в начало).
+     */
+    private fun probeCursor(node: AccessibilityNodeInfo, length: Int, selStart: Int, selEnd: Int): Probe {
+        val moved = setSelection(node, length, length)
+        node.refresh()
+        val accepted = moved && node.textSelectionStart == length && node.textSelectionEnd == length
+        if (accepted) setSelection(node, maxOf(selStart, 0), maxOf(selEnd, 0))
+        return if (accepted) Probe.Accepted else Probe.Refused
+    }
+
+    private fun setSelection(node: AccessibilityNodeInfo, start: Int, end: Int): Boolean = node.performAction(
+        AccessibilityNodeInfo.ACTION_SET_SELECTION,
+        Bundle().apply {
+            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, start)
+            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, end)
+        },
+    )
 
     /** Кладёт текст в буфер обмена; `false`, если система отказала. */
     fun copy(context: Context, text: String): Boolean = try {

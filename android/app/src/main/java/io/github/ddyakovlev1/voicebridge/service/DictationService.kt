@@ -23,6 +23,7 @@ import io.github.ddyakovlev1.voicebridge.PreferencesStore
 import io.github.ddyakovlev1.voicebridge.Settings
 import io.github.ddyakovlev1.voicebridge.audio.AudioRules
 import io.github.ddyakovlev1.voicebridge.audio.Recorder
+import io.github.ddyakovlev1.voicebridge.audio.Recording
 import io.github.ddyakovlev1.voicebridge.audio.StartResult
 import io.github.ddyakovlev1.voicebridge.audio.isDigitalSilence
 import io.github.ddyakovlev1.voicebridge.dictation.ButtonState
@@ -64,10 +65,12 @@ class DictationService : AccessibilityService(), RecognitionListener, SharedPref
 
     private var fieldId: Long? = null
     private var touching = false
+    private var focusAttempts = 0
     private var dragged = false
     private var recording = false
     private var injected: FloatArray? = null
     private var injectedStart = StartResult.Ok
+    private var injectedFailed = false
     private var state: ButtonState = ButtonState.Idle
     private val queue = ArrayDeque<Command>()
     private var executing = false
@@ -86,6 +89,7 @@ class DictationService : AccessibilityService(), RecognitionListener, SharedPref
         }
     }
     private val limitTick = Runnable { exec(machine.recordingLimit(now())) }
+    private val focusRetry = Runnable { if (!touching) recheckFocus() }
     private val poll = object : Runnable {
         override fun run() {
             if (button == null) return
@@ -164,18 +168,36 @@ class DictationService : AccessibilityService(), RecognitionListener, SharedPref
             AccessibilityEvent.TYPE_VIEW_FOCUSED,
             AccessibilityEvent.TYPE_WINDOWS_CHANGED,
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
-            -> if (!touching) recheckFocus()
+            -> if (!touching) {
+                focusAttempts = 0
+                recheckFocus()
+            }
         }
     }
 
     /** Ищет редактируемое поле в фокусе ввода; пароли не в счёт. */
     private fun recheckFocus() {
-        val root = rootInActiveWindow ?: return // окна переключаются: оставляем всё как есть
+        handler.removeCallbacks(focusRetry)
+        val root = rootInActiveWindow
+        if (root == null) {
+            // окна переключаются: кнопку не трогаем, но событие второй раз не придёт — проверим позже
+            retryFocusLater()
+            return
+        }
         val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        // событие пришло раньше, чем окно отдало узел с фокусом ввода: тоже проверим позже
+        if (focused == null && fieldId == null) retryFocusLater()
         val id = if (focused != null && focused.isEditable && !focused.isPassword) idOf(focused) else null
         if (id == fieldId) return
         fieldId = id
         exec(machine.fieldFocused(id))
+    }
+
+    /** Повтор проверки фокуса через [FOCUS_RETRY_MS], не больше [FOCUS_RETRIES] раз за одно событие. */
+    private fun retryFocusLater() {
+        if (focusAttempts >= FOCUS_RETRIES) return
+        focusAttempts++
+        handler.postDelayed(focusRetry, FOCUS_RETRY_MS)
     }
 
     private fun idOf(node: AccessibilityNodeInfo): Long =
@@ -262,13 +284,13 @@ class DictationService : AccessibilityService(), RecognitionListener, SharedPref
     /** Микрофон отвалился посреди записи: запись брошена, человеку сказано. */
     private fun micLost() {
         stopRecording(cancel = true)
-        exec(
-            machine.recordingFailed(
-                Lang.tr("Микрофон перестал записывать", "The microphone stopped recording"),
-                now(),
-            ),
-        )
+        exec(micLostCommands())
     }
+
+    private fun micLostCommands(): List<Command> = machine.recordingFailed(
+        Lang.tr("Микрофон перестал записывать", "The microphone stopped recording"),
+        now(),
+    )
 
     private fun beginRecordingUi() {
         recording = true
@@ -276,7 +298,7 @@ class DictationService : AccessibilityService(), RecognitionListener, SharedPref
         handler.postDelayed(limitTick, AudioRules.MAX_SECONDS * 1000L)
     }
 
-    private fun stopRecording(cancel: Boolean): FloatArray? {
+    private fun stopRecording(cancel: Boolean): Recording? {
         handler.removeCallbacks(limitTick)
         if (!recording) return null
         recording = false
@@ -290,13 +312,20 @@ class DictationService : AccessibilityService(), RecognitionListener, SharedPref
 
     private fun stopAndRecognize(command: Command.StopAndRecognize) {
         val fed = injected
-        val samples = if (fed != null) {
+        val taken = if (fed != null) {
             recording = false
             handler.removeCallbacks(limitTick)
-            fed
+            Recording(fed, injectedFailed)
         } else {
-            stopRecording(cancel = false) ?: FloatArray(0)
+            stopRecording(cancel = false) ?: Recording(FloatArray(0), false)
         }
+        if (taken.failed) {
+            // микрофон оборвался до отпускания (или в момент остановки): обрубок не распознаём
+            exec(machine.discarded(command.jobId))
+            exec(micLostCommands())
+            return
+        }
+        val samples = taken.samples
         val millis = samples.size * 1000L / SAMPLE_RATE
         if (millis < AudioRules.MIN_RECORDING_MS) {
             exec(machine.discarded(command.jobId))
@@ -574,13 +603,15 @@ class DictationService : AccessibilityService(), RecognitionListener, SharedPref
      * Подаёт [samples] вместо записи, как будто кнопку подержали и отпустили. Вызывается только
      * отладочным приёмником; без поля в фокусе машина ничего не сделает.
      */
-    fun dictateSamples(samples: FloatArray, start: StartResult = StartResult.Ok) {
+    fun dictateSamples(samples: FloatArray, start: StartResult = StartResult.Ok, micFailed: Boolean = false) {
         injected = samples
         injectedStart = start
+        injectedFailed = micFailed
         exec(machine.gesture(Gesture.HoldStart, now()))
         exec(machine.gesture(Gesture.HoldEnd, now()))
         injected = null
         injectedStart = StartResult.Ok
+        injectedFailed = false
     }
 
     /** Для проверок: исполняет готовый список команд так, как исполнил бы ответ машины. */
@@ -602,6 +633,8 @@ class DictationService : AccessibilityService(), RecognitionListener, SharedPref
         private const val SAMPLE_RATE = 16000
         private const val LEVEL_INTERVAL_MS = 50L
         private const val POLL_INTERVAL_MS = 1500L
+        private const val FOCUS_RETRY_MS = 200L
+        private const val FOCUS_RETRIES = 10
         private const val APPEAR_MS = 320L
         private const val APPEAR_SCALE = 0.8f
     }
