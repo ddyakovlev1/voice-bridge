@@ -59,3 +59,25 @@
 - `tests/config.rs` — старый `settings.json` без `menu_hotkey`.
 - `tests/windows.rs` — меню своим `apply`: цифры, Enter не закрывает, Esc-уровни; блокировка переднего плана между тестами, ожидание окна опросом.
 - `tests/screens.rs` — новые скриншоты (корень с цифрами, «Настройки» открыто, подменю микрофона).
+
+## Что построили таски
+
+### 01 (готово)
+- `TrayCommand::ChangeMenuHotkey`; `TrayCommand::keeps_menu_open(&self) -> bool`; `enum MenuOrigin { Pointer }` (02 добавляет `Icon(RECT)`); `struct MenuOutcome { command: Option<TrayCommand>, closed_by_click_at: Option<(i32,i32)> }` (Default) — `closed_by_click_at` уже заполняется при щелчке мимо меню (точка курсора).
+- `MenuState { .., menu_hotkey: Option<String> }`; `App` в `apply` пока подставляет `menu_hotkey: None` — 02 берёт из `Settings`.
+- `show_menu(window, &MenuState, MenuOrigin, &mut dyn FnMut(TrayCommand) -> MenuState) -> MenuOutcome`; `window::run` — та же сигнатура.
+- `menu::{Panel::number, Panel::index_of, Panel::numbered, NumberInput::{new, on_digit(u8, Duration, usize) -> Option<usize>, reset}, NUMBER_CHORD_MS = 1000, in_safe_triangle((i32,i32), (l,t,r,b), (i32,i32)) -> bool, SUBMENU_GRACE_MS = 300}`; `theme::MENU_NUMBER_COLUMN = 16`.
+- `App::on_command(ChangeMenuHotkey)` — пока no-op с комментарием «таск 02».
+- Повторный Enter на уже выбранном значении списка `apply` не вызывает.
+
+### 02 (готово)
+- `ComboTrigger::{new(Hotkey), on_input(InputEvent) -> ComboVerdict, reset(), set_muted(bool), held(), forget(Input)}`; `ComboVerdict { fire, swallow, mask }`; `hotkey::conflicts(&Hotkey, &Hotkey) -> bool`; `Recognizer::is_idle()`; `Capture::keyboard_only(Duration)`; `CaptureOutcome::Cleared`; `hotkey::VK_DELETE`.
+- `HookEvent::MenuHotkey`; `Hook::{set_menu_hotkey(Option<Hotkey>), start_menu_capture()}`; `Settings.menu_hotkey: Option<Hotkey>`.
+- `MenuOrigin::{Pointer, Icon(RECT)}`; `tray::{menu_position, reopen_is_ignored, REOPEN_GUARD_MS = 500, close_open_menu(), IconEvent::{Click, Keyboard}, icon_event(LPARAM), Tray::icon_rect()}`; `OverlayState::CaptureMenu`, `OverlayState::is_capture()`.
+- Синтетический Alt для фокуса меню шлётся из `tray/window.rs` (исключение из «SendInput только в inject», записано в `docs/architecture.md`).
+
+### F1 (готово)
+- `menu_position(icon, work, size) -> Option<(i32, i32)>` — `None`, если прямоугольник значка внутри рабочей области (окно скрытых значков) или не удалось его получить; вызывающая сторона ставит меню у курсора.
+- `show_menu(window, &MenuState, origin, from_keyboard: bool, apply) -> MenuOutcome` — «открыто с клавиатуры» передаётся отдельно от места: пункт 1 подсвечивается всегда, где бы меню ни открылось (у значка или у курсора).
+- `IconEvent::{Click, Keyboard}`; `icon_event(lparam) -> Option<IconEvent>` (`NIN_SELECT` — `Click`, `NIN_KEYSELECT`/`WM_CONTEXTMENU` — `Keyboard`); `IconEvents::read` помнит `WM_RBUTTONUP` перед `WM_CONTEXTMENU`: с ним — `Click` (меню у курсора), без него — `Keyboard`.
+- Сообщение после назначения клавиши диктовки — «Клавиша диктовки: …» / «Dictation key: …»; `overlay::render::tone_of` знает оба префикса.
