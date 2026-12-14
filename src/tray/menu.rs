@@ -1,5 +1,7 @@
 //! Меню трея: модель пунктов, раскладка и отрисовка на холсте (по `components/ContextMenu.md`).
 
+use std::time::Duration;
+
 use super::{MenuState, TrayCommand};
 use crate::config::MemoryMode;
 use crate::icons::{self, Icon};
@@ -133,9 +135,25 @@ pub fn entries(state: &MenuState) -> Vec<Entry> {
         })
         .collect();
 
+    let keys = vec![
+        Entry::item(
+            tr("Клавиша диктовки…", "Dictation key…"),
+            TrayCommand::ChangeHotkey,
+        )
+        .hint(state.hotkey.clone()),
+        Entry::item(
+            tr("Клавиша меню…", "Menu key…"),
+            TrayCommand::ChangeMenuHotkey,
+        )
+        .hint(
+            state
+                .menu_hotkey
+                .clone()
+                .unwrap_or_else(|| tr("не задана", "not set").to_string()),
+        ),
+    ];
+
     vec![
-        Entry::item(tr("Горячая клавиша…", "Hotkey…"), TrayCommand::ChangeHotkey)
-            .hint(state.hotkey.clone()),
         Entry::submenu(tr("Микрофон", "Microphone"), microphones),
         Entry::submenu(tr("Режим памяти", "Memory mode"), memory),
         Entry::item(
@@ -144,6 +162,7 @@ pub fn entries(state: &MenuState) -> Vec<Entry> {
         )
         .checked(state.autostart),
         Entry::submenu(tr("Язык (Language)", "Language"), languages),
+        Entry::submenu(tr("Настройки", "Settings"), keys),
         Entry::separator(),
         Entry::item(tr("Выход", "Exit"), TrayCommand::Exit),
     ]
@@ -208,6 +227,8 @@ impl Panel {
                 s(theme::SPACE_3)
             };
             let need = s(theme::SPACE_2)
+                + s(theme::MENU_NUMBER_COLUMN)
+                + s(theme::SPACE_1)
                 + s(theme::MENU_MARK_COLUMN)
                 + s(theme::SPACE_2)
                 + label
@@ -229,6 +250,33 @@ impl Panel {
 
     pub fn row(&self, index: usize) -> (i32, i32) {
         self.rows[index]
+    }
+
+    /// Порядковый номер пункта (с 1) среди пунктов своего уровня; у разделителя номера нет.
+    pub fn number(&self, index: usize) -> Option<usize> {
+        let entry = self.entries.get(index)?;
+        if entry.kind == Kind::Separator {
+            return None;
+        }
+        Some(
+            self.entries[..=index]
+                .iter()
+                .filter(|e| e.kind != Kind::Separator)
+                .count(),
+        )
+    }
+
+    /// Строка пункта с этим номером.
+    pub fn index_of(&self, number: usize) -> Option<usize> {
+        (0..self.entries.len()).find(|&i| self.number(i) == Some(number))
+    }
+
+    /// Сколько пунктов с номерами.
+    pub fn numbered(&self) -> usize {
+        self.entries
+            .iter()
+            .filter(|e| e.kind != Kind::Separator)
+            .count()
     }
 
     /// Какой пункт под точкой (координаты внутри меню, без поля под тень).
@@ -288,7 +336,22 @@ impl Panel {
                 canvas.fill_round_rect(row, s(theme::RADIUS_SM) as f32, theme::SURFACE_2);
             }
 
-            let mark_x = row.x + s(theme::SPACE_2) as f32;
+            // номер — по правому краю своей колонки, серым, и у неактивного пункта тоже
+            let number_right =
+                row.x + s(theme::SPACE_2) as f32 + s(theme::MENU_NUMBER_COLUMN) as f32;
+            if let Some(number) = self.number(i) {
+                let text = number.to_string();
+                let (w, _) = measure_text(&text, hint_style(self.dpi));
+                canvas.draw_text(
+                    &text,
+                    hint_style(self.dpi),
+                    number_right - w as f32,
+                    middle,
+                    None,
+                    theme::INK_2,
+                );
+            }
+            let mark_x = number_right + s(theme::SPACE_1) as f32;
             if entry.checked {
                 icons::draw(
                     &mut canvas,
@@ -345,6 +408,67 @@ impl Panel {
     }
 }
 
+/// Сколько ждать второй цифры двузначного номера.
+pub const NUMBER_CHORD_MS: u64 = 1000;
+
+/// Набор номера пункта цифрами: первая цифра сразу выбирает свой пункт, вторая в пределах
+/// `NUMBER_CHORD_MS` — двузначный номер, если такой пункт есть, иначе начинает номер заново.
+#[derive(Debug, Default)]
+pub struct NumberInput {
+    /// Первая цифра и когда она нажата.
+    first: Option<(usize, Duration)>,
+}
+
+impl NumberInput {
+    pub fn new() -> NumberInput {
+        NumberInput::default()
+    }
+
+    /// `count` — сколько пунктов с номерами в уровне. Возвращает номер для подсветки.
+    pub fn on_digit(&mut self, digit: u8, at: Duration, count: usize) -> Option<usize> {
+        let digit = digit as usize;
+        let chord = Duration::from_millis(NUMBER_CHORD_MS);
+        if let Some((first, when)) = self.first.take() {
+            let number = first * 10 + digit;
+            if at.saturating_sub(when) < chord && number <= count {
+                return Some(number);
+            }
+        }
+        if digit == 0 {
+            return None;
+        }
+        self.first = Some((digit, at));
+        (digit <= count).then_some(digit)
+    }
+
+    pub fn reset(&mut self) {
+        self.first = None;
+    }
+}
+
+/// Сколько подменю ждёт курсор, идущий к нему по диагонали через соседние пункты.
+pub const SUBMENU_GRACE_MS: u64 = 300;
+
+/// Лежит ли точка в треугольнике между `apex` (где курсор покинул пункт-подменю) и ближним
+/// к нему краем подменю `sub = (left, top, right, bottom)`.
+pub fn in_safe_triangle(apex: (i32, i32), sub: (i32, i32, i32, i32), point: (i32, i32)) -> bool {
+    let (left, top, right, bottom) = sub;
+    // ближний край подменю: левый, если оно справа от вершины, иначе правый
+    let edge = if left >= apex.0 { left } else { right };
+    let corners = [apex, (edge, top), (edge, bottom)];
+    let cross = |a: (i32, i32), b: (i32, i32), p: (i32, i32)| {
+        (b.0 - a.0) as i64 * (p.1 - a.1) as i64 - (b.1 - a.1) as i64 * (p.0 - a.0) as i64
+    };
+    let sides = [
+        cross(corners[0], corners[1], point),
+        cross(corners[1], corners[2], point),
+        cross(corners[2], corners[0], point),
+    ];
+    let negative = sides.iter().any(|&d| d < 0);
+    let positive = sides.iter().any(|&d| d > 0);
+    !(negative && positive)
+}
+
 /// Куда ставить подменю относительно левого верхнего угла корневого меню: `(dx, dy)`.
 pub fn submenu_offset(root: &Panel, row: usize, sub: &Panel) -> (i32, i32) {
     let overlap = scale(theme::SPACE_1, root.dpi);
@@ -388,4 +512,175 @@ pub fn preview(
         canvas.draw_canvas(&sub, dx, dy);
     }
     canvas
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lang::Language;
+
+    fn state() -> MenuState {
+        MenuState {
+            hotkey: "Правый Ctrl".into(),
+            menu_hotkey: None,
+            autostart: true,
+            memory_mode: MemoryMode::KeepLoaded,
+            microphone: None,
+            devices: vec!["Гарнитура".into()],
+            language: Language::Ru,
+        }
+    }
+
+    fn ms(value: u64) -> Duration {
+        Duration::from_millis(value)
+    }
+
+    fn panel_of(kinds: &[bool]) -> Panel {
+        // true — пункт, false — разделитель
+        let entries = kinds
+            .iter()
+            .map(|&item| {
+                if item {
+                    Entry::item("x", TrayCommand::Exit)
+                } else {
+                    Entry::separator()
+                }
+            })
+            .collect();
+        Panel::new(entries, 96, i32::MAX)
+    }
+
+    #[test]
+    fn root_lists_settings_last_and_keys_inside_settings() {
+        crate::lang::set(Language::Ru);
+        let root = entries(&state());
+        let labels: Vec<&str> = root.iter().map(|e| e.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "Микрофон",
+                "Режим памяти",
+                "Запускать вместе с Windows",
+                "Язык (Language)",
+                "Настройки",
+                "",
+                "Выход"
+            ]
+        );
+        assert_eq!(root[5].kind, Kind::Separator);
+        assert_eq!(root[4].kind, Kind::Submenu);
+        let keys = &root[4].children;
+        assert_eq!(keys.len(), 2);
+        assert_eq!(keys[0].label, "Клавиша диктовки…");
+        assert_eq!(keys[0].action, Some(TrayCommand::ChangeHotkey));
+        assert_eq!(keys[0].hint.as_deref(), Some("Правый Ctrl"));
+        assert_eq!(keys[1].label, "Клавиша меню…");
+        assert_eq!(keys[1].action, Some(TrayCommand::ChangeMenuHotkey));
+        assert_eq!(keys[1].hint.as_deref(), Some("не задана"));
+
+        let mut named = state();
+        named.menu_hotkey = Some("Ctrl + Alt + M".into());
+        assert_eq!(
+            entries(&named)[4].children[1].hint.as_deref(),
+            Some("Ctrl + Alt + M")
+        );
+    }
+
+    #[test]
+    fn numbers_skip_separators_and_count_from_one() {
+        let root = Panel::new(entries(&state()), 96, i32::MAX);
+        let numbers: Vec<Option<usize>> = (0..7).map(|i| root.number(i)).collect();
+        assert_eq!(
+            numbers,
+            [Some(1), Some(2), Some(3), Some(4), Some(5), None, Some(6)]
+        );
+        assert_eq!(root.index_of(6), Some(6));
+        assert_eq!(root.index_of(5), Some(4));
+        assert_eq!(root.index_of(0), None);
+        assert_eq!(root.index_of(7), None);
+
+        let panel = panel_of(&[false, true, false, true]);
+        assert_eq!(panel.number(0), None);
+        assert_eq!(panel.number(1), Some(1));
+        assert_eq!(panel.number(3), Some(2));
+        assert_eq!(panel.index_of(2), Some(3));
+    }
+
+    #[test]
+    fn disabled_item_keeps_its_number() {
+        let mut gone = state();
+        gone.microphone = Some("Ушедший".into());
+        let root = entries(&gone);
+        let sub = Panel::new(root[0].children.clone(), 96, i32::MAX);
+        // системный, гарнитура, отключённый
+        assert!(!sub.entries[2].enabled);
+        assert_eq!(sub.number(2), Some(3));
+    }
+
+    #[test]
+    fn number_column_fits_two_digits() {
+        for dpi in [96, 144, 192] {
+            let (w, _) = measure_text("10", hint_style(dpi));
+            assert!(w <= scale(theme::MENU_NUMBER_COLUMN, dpi), "{dpi}: {w}");
+        }
+    }
+
+    #[test]
+    fn single_digit_picks_its_item_and_zero_or_missing_pick_nothing() {
+        let mut input = NumberInput::new();
+        assert_eq!(input.on_digit(3, ms(0), 6), Some(3));
+        assert_eq!(input.on_digit(0, ms(5000), 6), None);
+        assert_eq!(input.on_digit(9, ms(10000), 6), None);
+        // в уровне меньше десяти пунктов вторая цифра — новый номер
+        assert_eq!(input.on_digit(1, ms(20000), 6), Some(1));
+        assert_eq!(input.on_digit(2, ms(20100), 6), Some(2));
+    }
+
+    #[test]
+    fn second_digit_within_a_second_makes_two_digit_number() {
+        let mut input = NumberInput::new();
+        assert_eq!(input.on_digit(1, ms(0), 12), Some(1));
+        assert_eq!(input.on_digit(2, ms(999), 12), Some(12));
+        // после двузначного номера следующая цифра начинает заново
+        assert_eq!(input.on_digit(1, ms(1200), 12), Some(1));
+        assert_eq!(input.on_digit(0, ms(1300), 12), Some(10));
+    }
+
+    #[test]
+    fn late_or_impossible_second_digit_starts_new_number() {
+        let mut input = NumberInput::new();
+        assert_eq!(input.on_digit(1, ms(0), 12), Some(1));
+        assert_eq!(input.on_digit(2, ms(1000), 12), Some(2));
+        // 13 нет — «3» сама по себе
+        let mut input = NumberInput::new();
+        assert_eq!(input.on_digit(1, ms(0), 12), Some(1));
+        assert_eq!(input.on_digit(3, ms(100), 12), Some(3));
+        // 23 нет, и «0» после «2» не даёт 20 — ничего не меняется
+        let mut input = NumberInput::new();
+        assert_eq!(input.on_digit(2, ms(0), 12), Some(2));
+        assert_eq!(input.on_digit(0, ms(100), 12), None);
+        // сброс забывает первую цифру
+        let mut input = NumberInput::new();
+        assert_eq!(input.on_digit(1, ms(0), 12), Some(1));
+        input.reset();
+        assert_eq!(input.on_digit(1, ms(100), 12), Some(1));
+    }
+
+    #[test]
+    fn safe_triangle_covers_path_to_submenu_only() {
+        // курсор покинул пункт в (100, 50); подменю справа: x 200..300, y 0..200
+        let sub = (200, 0, 300, 200);
+        let apex = (100, 50);
+        assert!(in_safe_triangle(apex, sub, (150, 60)));
+        assert!(in_safe_triangle(apex, sub, (190, 150)));
+        assert!(in_safe_triangle(apex, sub, (150, 30)));
+        // в сторону от подменю
+        assert!(!in_safe_triangle(apex, sub, (90, 60)));
+        // круто вниз — к соседнему пункту, а не к подменю
+        assert!(!in_safe_triangle(apex, sub, (110, 120)));
+        // подменю слева (раскрылось влево)
+        let left = (0, 0, 80, 200);
+        assert!(in_safe_triangle(apex, left, (90, 60)));
+        assert!(!in_safe_triangle(apex, left, (150, 60)));
+    }
 }

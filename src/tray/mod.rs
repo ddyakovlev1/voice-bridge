@@ -25,6 +25,8 @@ const ICON_ID: u32 = 1;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TrayCommand {
     ChangeHotkey,
+    /// Назначить клавишу, открывающую меню.
+    ChangeMenuHotkey,
     ToggleAutostart,
     SetMemoryMode(MemoryMode),
     SetMicrophone(Option<String>),
@@ -32,9 +34,41 @@ pub enum TrayCommand {
     Exit,
 }
 
-/// Что показать в меню в момент открытия.
+impl TrayCommand {
+    /// Настройка применяется, а меню остаётся открытым; захват клавиши и выход меню закрывают.
+    pub fn keeps_menu_open(&self) -> bool {
+        match self {
+            TrayCommand::SetMicrophone(_)
+            | TrayCommand::SetMemoryMode(_)
+            | TrayCommand::ToggleAutostart
+            | TrayCommand::SetLanguage(_) => true,
+            TrayCommand::ChangeHotkey | TrayCommand::ChangeMenuHotkey | TrayCommand::Exit => false,
+        }
+    }
+}
+
+/// Откуда открыто меню.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MenuOrigin {
+    /// У курсора, как системное контекстное меню.
+    Pointer,
+}
+
+/// Чем закончилось меню.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct MenuOutcome {
+    /// Команда, закрывшая меню (захват клавиши, выход); `None` — закрыто без выбора.
+    pub command: Option<TrayCommand>,
+    /// Точка на экране, если меню закрыто щелчком мимо него.
+    pub closed_by_click_at: Option<(i32, i32)>,
+}
+
+/// Что показать в меню: снимается при открытии и заново после каждой применённой настройки.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MenuState {
     pub hotkey: String,
+    /// Имя клавиши меню; `None` — не задана.
+    pub menu_hotkey: Option<String>,
     pub autostart: bool,
     pub memory_mode: MemoryMode,
     pub microphone: Option<String>,
@@ -185,7 +219,39 @@ impl Tray {
     }
 }
 
-/// Показывает меню у курсора и ждёт выбора. Пока оно открыто, окно получает сообщения.
-pub fn show_menu(window: HWND, state: &MenuState) -> Option<TrayCommand> {
-    window::run(window, menu::entries(state))
+/// Показывает меню и ждёт, пока его закроют. Пока оно открыто, окно приложения получает
+/// сообщения. Настройку (`keeps_menu_open`) меню применяет сразу через `apply` и
+/// перерисовывается по состоянию, которое та вернула; закрывающая команда — в ответе.
+pub fn show_menu(
+    window: HWND,
+    state: &MenuState,
+    origin: MenuOrigin,
+    apply: &mut dyn FnMut(TrayCommand) -> MenuState,
+) -> MenuOutcome {
+    window::run(window, state, origin, apply)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_keep_menu_open_and_key_capture_or_exit_close_it() {
+        for command in [
+            TrayCommand::SetMicrophone(None),
+            TrayCommand::SetMicrophone(Some("Гарнитура".into())),
+            TrayCommand::SetMemoryMode(MemoryMode::UnloadIdle),
+            TrayCommand::ToggleAutostart,
+            TrayCommand::SetLanguage(Language::En),
+        ] {
+            assert!(command.keeps_menu_open(), "{command:?}");
+        }
+        for command in [
+            TrayCommand::ChangeHotkey,
+            TrayCommand::ChangeMenuHotkey,
+            TrayCommand::Exit,
+        ] {
+            assert!(!command.keeps_menu_open(), "{command:?}");
+        }
+    }
 }

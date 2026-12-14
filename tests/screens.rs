@@ -13,6 +13,7 @@ use voice_bridge::tray::{self, MenuState};
 fn menu_state() -> MenuState {
     MenuState {
         hotkey: "Правый Ctrl".to_string(),
+        menu_hotkey: None,
         autostart: true,
         memory_mode: MemoryMode::KeepLoaded,
         microphone: Some("Микрофон (Realtek High Definition Audio)".to_string()),
@@ -68,16 +69,20 @@ fn menu_has_fixed_item_height_and_hover_fill() {
     save("menu.png", &hovered, theme::SURFACE_3, 2);
 }
 
+/// Колонки строки меню при 96 DPI от левого края картинки: номер, затем отметка.
+const NUMBER_COLUMN: std::ops::Range<usize> = 24 + 4 + 8..24 + 4 + 8 + 16;
+const MARK_COLUMN: std::ops::Range<usize> = 24 + 4 + 8 + 16 + 4..24 + 4 + 8 + 16 + 4 + 16;
+
 #[test]
 fn menu_marks_checked_items_with_accent_check() {
     let state = menu_state();
     let image = tray::menu_preview(&state, None, None, 96);
-    // колонка отметки: x от m+4+8 до +16; пункт «Запускать вместе с Windows» — четвёртый, включён
-    let (m, col) = (24usize, 4 + 8);
-    let row3_top = m + 4 + 3 * 30;
+    // пункт «Запускать вместе с Windows» — третий, включён
+    let m = 24usize;
+    let row2_top = m + 4 + 2 * 30;
     let mut accent = 0;
-    for y in row3_top..row3_top + 30 {
-        for x in m + col..m + col + 16 {
+    for y in row2_top..row2_top + 30 {
+        for x in MARK_COLUMN {
             let p = image.pixel(x, y);
             if p.a > 200 && p.r > 200 && p.g > 90 && p.g < 160 && p.b < 80 {
                 accent += 1;
@@ -88,10 +93,10 @@ fn menu_marks_checked_items_with_accent_check() {
         accent >= 6,
         "в колонке отметки нет оранжевой галочки: {accent} пикселей"
     );
-    // у выключенного пункта «Горячая клавиша…» колонка пуста
+    // у подменю «Микрофон» колонка пуста
     let mut lit = 0;
     for y in m + 4..m + 4 + 30 {
-        for x in m + col..m + col + 16 {
+        for x in MARK_COLUMN {
             if image.pixel(x, y) != theme::SURFACE {
                 lit += 1;
             }
@@ -100,31 +105,95 @@ fn menu_marks_checked_items_with_accent_check() {
     assert_eq!(lit, 0, "колонка отметки не пуста");
 }
 
+/// Серые пиксели номера в колонке номера строки `row` (строки по 30, разделитель после пятой)
+/// и самый правый из них.
+fn number_pixels(image: &Canvas, row: usize, fill: theme::Color) -> (usize, usize) {
+    let m = 24usize;
+    // разделитель (строка 5) ниже пункта: 9 вместо 30
+    let top = if row > 5 {
+        m + 4 + 5 * 30 + 9 + (row - 6) * 30
+    } else {
+        m + 4 + row * 30
+    };
+    let (mut count, mut right) = (0, 0);
+    for y in top + 4..top + 26 {
+        for x in NUMBER_COLUMN {
+            let p = image.pixel(x, y);
+            if p != fill {
+                // текст серый: каналы равны с точностью сглаживания
+                let spread = p.r.max(p.g).max(p.b) - p.r.min(p.g).min(p.b);
+                assert!(spread <= 12, "номер не серый: {p:?} в строке {row}");
+                count += 1;
+                right = right.max(x);
+            }
+        }
+    }
+    (count, right)
+}
+
+#[test]
+fn menu_numbers_items_in_grey_column_left_of_mark() {
+    let state = menu_state();
+    let image = tray::menu_preview(&state, None, None, 96);
+    // строки 0–4 — пункты 1–5, 6 — «Выход» (6); разделитель номера не получает
+    for row in [0, 1, 2, 3, 4, 6] {
+        let (count, right) = number_pixels(&image, row, theme::SURFACE);
+        assert!(count >= 6, "у строки {row} нет номера: {count}");
+        assert!(
+            right + 4 >= NUMBER_COLUMN.end,
+            "номер строки {row} не прижат вправо: {right}"
+        );
+    }
+    // на подсвеченной строке номер виден
+    let hovered = tray::menu_preview(&state, Some(0), None, 96);
+    let (count, _) = number_pixels(&hovered, 0, theme::SURFACE_2);
+    assert!(count >= 6, "номер на подсветке не виден: {count}");
+}
+
 #[test]
 fn menu_screens_with_submenus_at_several_scales() {
     let state = menu_state();
+    save(
+        "menu-root.png",
+        &tray::menu_preview(&state, None, None, 96),
+        theme::SURFACE_3,
+        2,
+    );
     for (dpi, tag) in [(96, "100"), (144, "150"), (192, "200")] {
         let zoom = if dpi == 96 { 2 } else { 1 };
         save(
             &format!("menu-mic-{tag}.png"),
-            &tray::menu_preview(&state, Some(1), Some(1), dpi),
+            &tray::menu_preview(&state, Some(0), Some(0), dpi),
+            theme::SURFACE_3,
+            zoom,
+        );
+        save(
+            &format!("menu-settings-{tag}.png"),
+            &tray::menu_preview(&state, Some(4), Some(4), dpi),
             theme::SURFACE_3,
             zoom,
         );
     }
     save(
         "menu-memory.png",
-        &tray::menu_preview(&state, Some(2), Some(2), 96),
+        &tray::menu_preview(&state, Some(1), Some(1), 96),
         theme::SURFACE_3,
         2,
     );
     let mut other = menu_state();
     other.microphone = Some("Ушедший микрофон".to_string());
+    other.menu_hotkey = Some("Ctrl + Alt + M".to_string());
     other.autostart = false;
     other.memory_mode = MemoryMode::UnloadIdle;
     save(
         "menu-mic-missing.png",
-        &tray::menu_preview(&other, Some(1), Some(1), 96),
+        &tray::menu_preview(&other, Some(0), Some(0), 96),
+        theme::SURFACE_3,
+        2,
+    );
+    save(
+        "menu-settings-assigned.png",
+        &tray::menu_preview(&other, Some(4), Some(4), 96),
         theme::SURFACE_3,
         2,
     );

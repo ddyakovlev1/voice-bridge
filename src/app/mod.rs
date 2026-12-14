@@ -30,7 +30,7 @@ use crate::hook::{Hook, HookEvent};
 use crate::hotkey::CaptureOutcome;
 use crate::lang::{self, tr};
 use crate::overlay::{Overlay, OverlayState};
-use crate::tray::{self, MenuState, Tray, TrayCommand, WM_TRAY};
+use crate::tray::{self, MenuOrigin, MenuState, Tray, TrayCommand, WM_TRAY};
 use worker::{Job, Report, Worker};
 
 const TITLE: &str = "Voice Bridge";
@@ -280,6 +280,8 @@ impl App {
                 self.hook.start_capture();
                 self.refresh();
             }
+            // захват клавиши меню — следующий таск (02); пока меню просто закрывается
+            TrayCommand::ChangeMenuHotkey => {}
             TrayCommand::ToggleAutostart => {
                 if let Err(error) = autostart::set(!autostart::is_enabled()) {
                     self.say(
@@ -323,6 +325,20 @@ fn refresh_devices(devices: Arc<Mutex<Vec<String>>>) {
     *devices.lock().unwrap_or_else(PoisonError::into_inner) = list;
 }
 
+/// Что показать в меню сейчас. Список микрофонов передаётся: в открытом меню он не меняется.
+fn menu_state(app: &App, devices: Vec<String>) -> MenuState {
+    MenuState {
+        hotkey: app.settings.hotkey.to_string(),
+        menu_hotkey: None,
+        // галочка — из реестра, где автозапуск и хранится
+        autostart: autostart::is_enabled(),
+        memory_mode: app.settings.memory_mode,
+        microphone: app.settings.microphone.clone(),
+        devices,
+        language: app.settings.language,
+    }
+}
+
 /// Меню открывается вне заимствования: пока оно открыто, окно получает сообщения.
 fn open_menu(window: HWND) {
     thread_local! {
@@ -337,20 +353,25 @@ fn open_menu(window: HWND) {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        let state = MenuState {
-            hotkey: app.settings.hotkey.to_string(),
-            autostart: autostart::is_enabled(),
-            memory_mode: app.settings.memory_mode,
-            microphone: app.settings.microphone.clone(),
-            devices,
-            language: app.settings.language,
-        };
-        (state, app.devices.clone())
+        (menu_state(app, devices), app.devices.clone())
     });
     if let Some((state, devices)) = prepared {
         // список обновится к следующему открытию, а меню появится сразу
         thread::spawn(move || refresh_devices(devices));
-        if let Some(command) = tray::show_menu(window, &state) {
+        let mut last = state.clone();
+        // настройка применяется сразу тем же путём, а меню показывает новое состояние
+        let mut apply = |command: TrayCommand| {
+            let listed = last.devices.clone();
+            if let Some(fresh) = with_app(|app| {
+                app.on_command(command);
+                menu_state(app, listed)
+            }) {
+                last = fresh;
+            }
+            last.clone()
+        };
+        let outcome = tray::show_menu(window, &state, MenuOrigin::Pointer, &mut apply);
+        if let Some(command) = outcome.command {
             with_app(|app| app.on_command(command));
         }
     }

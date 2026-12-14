@@ -56,6 +56,7 @@ fn english_screens() {
     lang::set(Language::En);
     let state = MenuState {
         hotkey: "Right Ctrl".to_string(),
+        menu_hotkey: None,
         autostart: true,
         memory_mode: MemoryMode::KeepLoaded,
         microphone: Some("Microphone (Realtek High Definition Audio)".to_string()),
@@ -65,8 +66,11 @@ fn english_screens() {
         ],
         language: Language::En,
     };
-    let menu = tray::menu_preview(&state, Some(1), Some(1), 192);
+    let menu = tray::menu_preview(&state, Some(0), Some(0), 192);
     save("en-menu.png", &menu, theme::SURFACE_3, 1);
+    // «Settings»: клавиша меню не задана
+    let settings = tray::menu_preview(&state, Some(4), Some(4), 192);
+    save("en-menu-settings.png", &settings, theme::SURFACE_3, 1);
     let levels = [0.0; BARS];
     for (name, state) in [
         ("en-processing", OverlayState::Processing),
