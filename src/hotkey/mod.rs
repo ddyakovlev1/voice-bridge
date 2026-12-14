@@ -3,11 +3,13 @@
 //! Время (`at`) — монотонное, от любой точки отсчёта, общей для всех вызовов.
 
 mod capture;
+mod combo;
 mod names;
 
 use std::time::Duration;
 
 pub use capture::{CAPTURE_TIMEOUT, Capture, CaptureOutcome, CaptureVerdict};
+pub use combo::{ComboTrigger, ComboVerdict, conflicts};
 
 pub use crate::config::{Hotkey, Input, MouseButton};
 
@@ -42,6 +44,7 @@ const WHEEL_QUIET: Duration = Duration::from_millis(300);
 const DRAG_THRESHOLD: i32 = 4;
 
 pub const VK_ESCAPE: u16 = 0x1B;
+pub const VK_DELETE: u16 = 0x2E;
 
 pub fn is_modifier(input: Input) -> bool {
     matches!(input, Input::Key(0x10..=0x12 | 0x5B | 0x5C | 0xA0..=0xA5))
@@ -334,6 +337,11 @@ impl Recognizer {
             State::Pending { since } => Some(since + HOLD_THRESHOLD),
             _ => None,
         }
+    }
+
+    /// Ничего не записывается и не ждёт удержания: клавиша меню может сработать.
+    pub fn is_idle(&self) -> bool {
+        self.state == State::Idle
     }
 
     /// Приложение само закончило запись (предел длины, нет микрофона).

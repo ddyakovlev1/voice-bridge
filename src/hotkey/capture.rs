@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use super::{Hotkey, Input, InputEvent, VK_ESCAPE, is_wheel, remove};
+use super::{Hotkey, Input, InputEvent, VK_DELETE, VK_ESCAPE, is_wheel, remove};
 
 pub const CAPTURE_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -10,6 +10,8 @@ pub const CAPTURE_TIMEOUT: Duration = Duration::from_secs(10);
 pub enum CaptureOutcome {
     Assigned(Hotkey),
     Cancelled,
+    /// Назначение снято (Delete при захвате клавиши меню).
+    Cleared,
 }
 
 #[derive(Debug)]
@@ -25,6 +27,8 @@ pub struct Capture {
     /// Нажатия, скрытые от приложения и ещё не отпущенные.
     held: Vec<Input>,
     done: bool,
+    /// Только клавиатура (клавиша меню): мышь проходит мимо, одиночный Delete снимает клавишу.
+    keyboard_only: bool,
 }
 
 impl Capture {
@@ -33,6 +37,15 @@ impl Capture {
             last_event: at,
             held: Vec::new(),
             done: false,
+            keyboard_only: false,
+        }
+    }
+
+    /// Захват клавиши меню: кнопки мыши и колесо не принимаются, Delete снимает назначение.
+    pub fn keyboard_only(at: Duration) -> Self {
+        Capture {
+            keyboard_only: true,
+            ..Capture::new(at)
         }
     }
 
@@ -40,6 +53,12 @@ impl Capture {
         let InputEvent { input, down, at } = event;
         let mut swallow = true;
         let mut outcome = None;
+        if self.keyboard_only && !matches!(input, Input::Key(_)) {
+            return CaptureVerdict {
+                swallow: false,
+                outcome: None,
+            };
+        }
         if is_wheel(input) {
             if down && !self.done {
                 // у щелчка колеса нет отпускания
@@ -52,6 +71,12 @@ impl Capture {
                 self.held.push(input);
                 if !self.done && input == Input::Key(VK_ESCAPE) {
                     outcome = Some(CaptureOutcome::Cancelled);
+                } else if !self.done
+                    && self.keyboard_only
+                    && input == Input::Key(VK_DELETE)
+                    && self.held.len() == 1
+                {
+                    outcome = Some(CaptureOutcome::Cleared);
                 }
             }
         } else if self.held.contains(&input) {

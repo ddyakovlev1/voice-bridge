@@ -25,12 +25,12 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use crate::audio::{self, Recorder};
 use crate::autostart;
-use crate::config::Settings;
+use crate::config::{Hotkey, Settings};
 use crate::hook::{Hook, HookEvent};
-use crate::hotkey::CaptureOutcome;
+use crate::hotkey::{CaptureOutcome, conflicts};
 use crate::lang::{self, tr};
 use crate::overlay::{Overlay, OverlayState};
-use crate::tray::{self, MenuOrigin, MenuState, Tray, TrayCommand, WM_TRAY};
+use crate::tray::{self, IconEvent, MenuOrigin, MenuState, Tray, TrayCommand, WM_TRAY};
 use worker::{Job, Report, Worker};
 
 const TITLE: &str = "Voice Bridge";
@@ -39,6 +39,8 @@ const MUTEX: &str = "VoiceBridge.SingleInstance";
 
 /// В очереди приложения появилось событие от хука или нити распознавания.
 const WM_EVENT: u32 = WM_APP + 2;
+/// Нажата клавиша меню: открыть меню вне заимствования приложения или закрыть открытое.
+const WM_MENU_KEY: u32 = WM_APP + 3;
 
 const TIMER_LEVEL: usize = 1;
 const TIMER_MESSAGE: usize = 2;
@@ -53,6 +55,13 @@ const MIN_RECORDING: Duration = Duration::from_millis(300);
 enum Event {
     Hook(HookEvent),
     Worker(Report),
+}
+
+/// Какую клавишу сейчас назначают.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Capturing {
+    Dictation,
+    Menu,
 }
 
 struct Recording {
@@ -75,8 +84,11 @@ struct App {
     recording: Option<Recording>,
     /// Записи, отданные на распознавание и ещё не обработанные.
     pending: usize,
-    capturing: bool,
+    capturing: Option<Capturing>,
     message: Option<String>,
+    /// Где и когда меню закрыли щелчком мимо: если щелчок пришёлся на значок, оболочка
+    /// тут же сообщит о нём, и меню не должно открыться снова.
+    closed_by_click: Option<((i32, i32), Instant)>,
 }
 
 thread_local! {
@@ -110,8 +122,11 @@ impl App {
 
     /// Полоска показывает самое важное из происходящего.
     fn refresh(&self) {
-        let state = if self.capturing {
-            OverlayState::Capture
+        let state = if let Some(target) = self.capturing {
+            match target {
+                Capturing::Dictation => OverlayState::Capture,
+                Capturing::Menu => OverlayState::CaptureMenu,
+            }
         } else if let Some(message) = &self.message {
             OverlayState::Message(message.clone())
         } else if let Some(recording) = &self.recording {
@@ -201,27 +216,65 @@ impl App {
             HookEvent::Stop => self.stop_recording(),
             HookEvent::Cancel => self.cancel_recording(),
             HookEvent::CaptureHeld(held) => {
-                if self.capturing {
+                if self.capturing.is_some() {
                     self.overlay.set_held(&held);
                 }
             }
             HookEvent::Captured(outcome) => {
-                self.capturing = false;
-                match outcome {
-                    CaptureOutcome::Assigned(hotkey) => {
-                        let name = hotkey.to_string();
-                        self.settings.hotkey = hotkey.clone();
-                        self.hook.set_hotkey(hotkey);
-                        self.say(
-                            format!("{}: {name}", tr("Горячая клавиша", "Hotkey")),
-                            MESSAGE_TIME,
-                        );
-                        self.save();
+                let target = self.capturing.take();
+                match (target, outcome) {
+                    (Some(Capturing::Dictation), CaptureOutcome::Assigned(hotkey)) => {
+                        self.assign_hotkey(hotkey)
                     }
-                    CaptureOutcome::Cancelled => self.refresh(),
+                    (Some(Capturing::Menu), CaptureOutcome::Assigned(hotkey)) => {
+                        self.assign_menu_hotkey(Some(hotkey))
+                    }
+                    (Some(Capturing::Menu), CaptureOutcome::Cleared) => {
+                        self.assign_menu_hotkey(None)
+                    }
+                    _ => self.refresh(),
                 }
             }
+            HookEvent::MenuHotkey => {
+                // меню открывается вне заимствования приложения
+                // SAFETY: своё окно, сообщение без указателей.
+                unsafe { PostMessageW(self.window, WM_MENU_KEY, 0, 0) };
+            }
         }
+    }
+
+    fn assign_hotkey(&mut self, hotkey: Hotkey) {
+        if let Some(text) = conflict_message(Capturing::Dictation, &hotkey, &self.settings) {
+            self.say(text, MESSAGE_TIME);
+            return;
+        }
+        let name = hotkey.to_string();
+        self.settings.hotkey = hotkey.clone();
+        self.hook.set_hotkey(hotkey);
+        self.say(
+            format!("{}: {name}", tr("Горячая клавиша", "Hotkey")),
+            MESSAGE_TIME,
+        );
+        self.save();
+    }
+
+    /// `None` — назначение снято.
+    fn assign_menu_hotkey(&mut self, hotkey: Option<Hotkey>) {
+        if let Some(text) = hotkey
+            .as_ref()
+            .and_then(|h| conflict_message(Capturing::Menu, h, &self.settings))
+        {
+            self.say(text, MESSAGE_TIME);
+            return;
+        }
+        let text = match &hotkey {
+            Some(hotkey) => format!("{}: {hotkey}", tr("Клавиша меню", "Menu key")),
+            None => tr("Клавиша меню не задана", "Menu key not set").to_string(),
+        };
+        self.settings.menu_hotkey = hotkey.clone();
+        self.hook.set_menu_hotkey(hotkey);
+        self.say(text, MESSAGE_TIME);
+        self.save();
     }
 
     fn on_report(&mut self, report: Report) {
@@ -276,12 +329,16 @@ impl App {
         match command {
             TrayCommand::ChangeHotkey => {
                 self.cancel_recording();
-                self.capturing = true;
+                self.capturing = Some(Capturing::Dictation);
                 self.hook.start_capture();
                 self.refresh();
             }
-            // захват клавиши меню — следующий таск (02); пока меню просто закрывается
-            TrayCommand::ChangeMenuHotkey => {}
+            TrayCommand::ChangeMenuHotkey => {
+                self.cancel_recording();
+                self.capturing = Some(Capturing::Menu);
+                self.hook.start_menu_capture();
+                self.refresh();
+            }
             TrayCommand::ToggleAutostart => {
                 if let Err(error) = autostart::set(!autostart::is_enabled()) {
                     self.say(
@@ -319,6 +376,29 @@ impl App {
     }
 }
 
+/// Чем занята клавиша, которую назначают как `target`; `None` — свободна.
+fn conflict_message(target: Capturing, hotkey: &Hotkey, settings: &Settings) -> Option<String> {
+    let taken = match target {
+        Capturing::Menu => conflicts(hotkey, &settings.hotkey).then(|| {
+            tr(
+                "Эта клавиша уже занята диктовкой",
+                "This key is already used for dictation",
+            )
+        }),
+        Capturing::Dictation => settings
+            .menu_hotkey
+            .as_ref()
+            .is_some_and(|menu| conflicts(hotkey, menu))
+            .then(|| {
+                tr(
+                    "Эта клавиша уже занята клавишей меню",
+                    "This key is already used as the menu key",
+                )
+            }),
+    };
+    taken.map(str::to_string)
+}
+
 /// Обновляет список микрофонов в фоне, чтобы открытие меню не ждало WASAPI.
 fn refresh_devices(devices: Arc<Mutex<Vec<String>>>) {
     let list = audio::list_devices();
@@ -329,7 +409,7 @@ fn refresh_devices(devices: Arc<Mutex<Vec<String>>>) {
 fn menu_state(app: &App, devices: Vec<String>) -> MenuState {
     MenuState {
         hotkey: app.settings.hotkey.to_string(),
-        menu_hotkey: None,
+        menu_hotkey: app.settings.menu_hotkey.as_ref().map(ToString::to_string),
         // галочка — из реестра, где автозапуск и хранится
         autostart: autostart::is_enabled(),
         memory_mode: app.settings.memory_mode,
@@ -339,12 +419,34 @@ fn menu_state(app: &App, devices: Vec<String>) -> MenuState {
     }
 }
 
+thread_local! {
+    /// Меню открыто: его модальный цикл идёт внутри обработчика окна приложения.
+    static MENU_OPEN: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Меню с клавиатуры (клавиша меню, Win+B → Enter): у значка, иначе у курсора.
+fn icon_origin() -> MenuOrigin {
+    with_app(|app| app.tray.icon_rect())
+        .flatten()
+        .map_or(MenuOrigin::Pointer, MenuOrigin::Icon)
+}
+
+/// Щелчок по значку — тот же, что только что закрыл меню.
+fn closing_click() -> bool {
+    with_app(|app| {
+        let Some((point, when)) = app.closed_by_click.take() else {
+            return false;
+        };
+        app.tray
+            .icon_rect()
+            .is_some_and(|icon| tray::reopen_is_ignored(point, when.elapsed(), icon))
+    })
+    .unwrap_or(false)
+}
+
 /// Меню открывается вне заимствования: пока оно открыто, окно получает сообщения.
-fn open_menu(window: HWND) {
-    thread_local! {
-        static OPEN: Cell<bool> = const { Cell::new(false) };
-    }
-    if OPEN.replace(true) {
+fn open_menu(window: HWND, origin: MenuOrigin) {
+    if MENU_OPEN.replace(true) {
         return;
     }
     let prepared = with_app(|app| {
@@ -370,12 +472,15 @@ fn open_menu(window: HWND) {
             }
             last.clone()
         };
-        let outcome = tray::show_menu(window, &state, MenuOrigin::Pointer, &mut apply);
-        if let Some(command) = outcome.command {
-            with_app(|app| app.on_command(command));
-        }
+        let outcome = tray::show_menu(window, &state, origin, &mut apply);
+        with_app(|app| {
+            app.closed_by_click = outcome.closed_by_click_at.map(|p| (p, Instant::now()));
+            if let Some(command) = outcome.command {
+                app.on_command(command);
+            }
+        });
     }
-    OPEN.set(false);
+    MENU_OPEN.set(false);
 }
 
 unsafe extern "system" fn window_proc(
@@ -390,9 +495,19 @@ unsafe extern "system" fn window_proc(
             unsafe { RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()) };
     }
     match message {
-        WM_TRAY => {
-            if matches!(lparam as u32, WM_LBUTTONUP | WM_RBUTTONUP) {
-                open_menu(window);
+        WM_TRAY => match tray::icon_event(lparam) {
+            // щелчок, закрывший меню, не открывает его снова
+            Some(IconEvent::Click) if !MENU_OPEN.get() && !closing_click() => {
+                open_menu(window, MenuOrigin::Pointer)
+            }
+            Some(IconEvent::Keyboard) if !MENU_OPEN.get() => open_menu(window, icon_origin()),
+            _ => {}
+        },
+        WM_MENU_KEY => {
+            if MENU_OPEN.get() {
+                tray::close_open_menu();
+            } else {
+                open_menu(window, icon_origin());
             }
         }
         WM_EVENT => {
@@ -564,9 +679,11 @@ pub fn run() -> ExitCode {
         model_ready,
         recording: None,
         pending: 0,
-        capturing: false,
+        capturing: None,
         message: None,
+        closed_by_click: None,
     };
+    app.hook.set_menu_hotkey(app.settings.menu_hotkey.clone());
     if first_run {
         app.tray.notify(
             TITLE,

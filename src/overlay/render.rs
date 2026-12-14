@@ -42,7 +42,9 @@ pub fn tone_of(text: &str) -> Tone {
         "Скопировано",
         "скопировано",
         "Выбранный микрофон отключён",
+        "Клавиша меню",
         "Hotkey:",
+        "Menu key",
         "Copied",
         "The selected microphone is disconnected",
     ]
@@ -65,6 +67,10 @@ pub fn text_of(state: &OverlayState) -> &str {
         OverlayState::Processing => tr("Распознаю…", "Recognizing…"),
         OverlayState::Loading => tr("Загружаю модель…", "Loading model…"),
         OverlayState::Capture => tr("Зажмите клавиши и отпустите", "Hold keys, then release"),
+        OverlayState::CaptureMenu => tr(
+            "Клавиша меню: зажмите и отпустите · Delete — снять",
+            "Menu key: hold, then release · Delete to clear",
+        ),
         OverlayState::Message(text) => text,
         OverlayState::Hidden | OverlayState::Recording { .. } => "",
     }
@@ -89,7 +95,7 @@ pub fn pill_size(frame: &Frame) -> (i32, i32) {
         OverlayState::Recording { .. } => {
             icon + gap + BARS as i32 * s(BAR_WIDTH + BAR_GAP) - s(BAR_GAP)
         }
-        OverlayState::Capture if !frame.keys.is_empty() => {
+        OverlayState::Capture | OverlayState::CaptureMenu if !frame.keys.is_empty() => {
             let chips: i32 = frame
                 .keys
                 .iter()
@@ -104,7 +110,7 @@ pub fn pill_size(frame: &Frame) -> (i32, i32) {
     };
     let content = content + 2 * pad;
     // по содержимому; только захват клавиш держит минимум, чтобы не прыгать
-    let width = if matches!(frame.state, OverlayState::Capture) {
+    let width = if frame.state.is_capture() {
         content.max(s(theme::PILL_MIN_WIDTH)).min(frame.max_width)
     } else {
         content.min(frame.max_width)
@@ -189,7 +195,7 @@ pub fn render(frame: &Frame) -> Canvas {
             icons::draw(&mut canvas, glyph, left, icon_top, icon, glyph_color);
             text_row(&mut canvas, frame, text_x, middle, max_text, text_color);
         }
-        OverlayState::Capture => {
+        OverlayState::Capture | OverlayState::CaptureMenu => {
             icons::draw(
                 &mut canvas,
                 Icon::Keyboard,

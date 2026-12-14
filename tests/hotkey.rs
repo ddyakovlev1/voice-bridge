@@ -1,7 +1,8 @@
 use std::time::Duration;
 
 use voice_bridge::hotkey::{
-    Action, Capture, CaptureOutcome, Hotkey, Input, InputEvent, MouseButton, Recognizer, Verdict,
+    Action, Capture, CaptureOutcome, ComboTrigger, Hotkey, Input, InputEvent, MouseButton,
+    Recognizer, Verdict, conflicts,
 };
 
 const BACKSPACE: u16 = 0x08;
@@ -384,4 +385,169 @@ fn capture_exposes_what_is_held_as_events_arrive() {
     assert_eq!(c.0.held(), [key(LCTRL), key(LALT)]);
     let names: Vec<String> = voice_bridge::overlay::key_names(c.0.held());
     assert_eq!(names, ["Левый Ctrl", "Левый Alt"]);
+}
+
+// --- клавиша меню: сочетание срабатывает один раз по нажатию ---
+
+const M: u16 = 0x4D;
+const DELETE: u16 = 0x2E;
+
+fn combo(parts: &[Input]) -> ComboTrigger {
+    ComboTrigger::new(Hotkey(parts.to_vec()))
+}
+
+fn press(t: &mut ComboTrigger, input: Input, down: bool, at: u64) -> (bool, bool) {
+    let v = t.on_input(InputEvent {
+        input,
+        down,
+        at: ms(at),
+    });
+    (v.fire, v.swallow)
+}
+
+#[test]
+fn menu_combo_fires_once_on_last_key_and_swallows_only_it() {
+    let mut t = combo(&[key(LCTRL), key(LALT), key(M)]);
+    assert_eq!(press(&mut t, key(LCTRL), true, 0), (false, false));
+    assert_eq!(press(&mut t, key(LALT), true, 10), (false, false));
+    assert_eq!(
+        press(&mut t, key(M), true, 20),
+        (true, true),
+        "срабатывает и глотает M"
+    );
+    // автоповтор: не срабатывает снова, но по-прежнему скрыт
+    assert_eq!(press(&mut t, key(M), true, 60), (false, true));
+    assert_eq!(press(&mut t, key(M), true, 90), (false, true));
+    assert_eq!(
+        press(&mut t, key(M), false, 200),
+        (false, true),
+        "отпускание M тоже скрыто"
+    );
+    assert_eq!(
+        press(&mut t, key(LALT), false, 210),
+        (false, false),
+        "модификаторы проходят"
+    );
+    assert_eq!(press(&mut t, key(LCTRL), false, 220), (false, false));
+    // второй раз — снова срабатывает
+    press(&mut t, key(LCTRL), true, 300);
+    press(&mut t, key(LALT), true, 310);
+    assert_eq!(press(&mut t, key(M), true, 320), (true, true));
+}
+
+#[test]
+fn menu_combo_needs_all_parts_and_no_extra_modifiers() {
+    let mut t = combo(&[key(LCTRL), key(M)]);
+    assert_eq!(
+        press(&mut t, key(M), true, 0),
+        (false, false),
+        "одна M — просто буква"
+    );
+    assert_eq!(press(&mut t, key(M), false, 10), (false, false));
+    // Ctrl+Shift+M — другое сочетание
+    press(&mut t, key(LCTRL), true, 20);
+    press(&mut t, key(LSHIFT), true, 30);
+    assert_eq!(press(&mut t, key(M), true, 40), (false, false));
+    press(&mut t, key(M), false, 50);
+    press(&mut t, key(LSHIFT), false, 60);
+    assert_eq!(press(&mut t, key(M), true, 70), (true, true));
+
+    // одиночная клавиша при зажатом Ctrl не срабатывает: это Ctrl+F9
+    let mut t = combo(&[key(F9)]);
+    press(&mut t, key(LCTRL), true, 0);
+    assert_eq!(press(&mut t, key(F9), true, 10), (false, false));
+    press(&mut t, key(F9), false, 20);
+    press(&mut t, key(LCTRL), false, 30);
+    assert_eq!(press(&mut t, key(F9), true, 40), (true, true));
+}
+
+#[test]
+fn menu_combo_reset_forgets_held_keys_and_muted_trigger_stays_silent() {
+    let mut t = combo(&[key(LCTRL), key(M)]);
+    press(&mut t, key(LCTRL), true, 0);
+    t.reset();
+    assert_eq!(
+        press(&mut t, key(M), true, 10),
+        (false, false),
+        "Ctrl забыт"
+    );
+    press(&mut t, key(M), false, 20);
+
+    // во время записи или захвата клавиша меню молчит и ничего не глотает
+    let mut t = combo(&[key(F9)]);
+    t.set_muted(true);
+    assert_eq!(press(&mut t, key(F9), true, 0), (false, false));
+    assert_eq!(press(&mut t, key(F9), false, 10), (false, false));
+    t.set_muted(false);
+    assert_eq!(press(&mut t, key(F9), true, 20), (true, true));
+    // замолчал, пока клавиша зажата: отпускание скрыто, как и нажатие
+    t.set_muted(true);
+    assert_eq!(press(&mut t, key(F9), false, 30), (false, true));
+}
+
+#[test]
+fn menu_combo_with_win_asks_to_mask_start_menu() {
+    let mut t = combo(&[key(LWIN), key(M)]);
+    press(&mut t, key(LWIN), true, 0);
+    let v = t.on_input(InputEvent {
+        input: key(M),
+        down: true,
+        at: ms(10),
+    });
+    assert!(v.fire && v.swallow && v.mask);
+    let mut t = combo(&[key(LCTRL), key(M)]);
+    press(&mut t, key(LCTRL), true, 0);
+    let v = t.on_input(InputEvent {
+        input: key(M),
+        down: true,
+        at: ms(10),
+    });
+    assert!(v.fire && !v.mask);
+}
+
+#[test]
+fn same_hotkeys_conflict_regardless_of_order() {
+    let h = |parts: &[Input]| Hotkey(parts.to_vec());
+    assert!(conflicts(&h(&[key(RCTRL)]), &h(&[key(RCTRL)])));
+    assert!(conflicts(
+        &h(&[key(LCTRL), key(M)]),
+        &h(&[key(M), key(LCTRL)])
+    ));
+    assert!(!conflicts(&h(&[key(LCTRL), key(M)]), &h(&[key(M)])));
+    assert!(!conflicts(&h(&[key(RCTRL)]), &h(&[key(LCTRL)])));
+    assert!(
+        !conflicts(&h(&[]), &h(&[])),
+        "пустая клавиша ни с чем не совпадает"
+    );
+}
+
+#[test]
+fn keyboard_capture_ignores_mouse_and_delete_clears() {
+    let mut c = Assigning(Capture::keyboard_only(ms(0)));
+    assert_eq!(c.event(LEFT, true, 10), (false, None), "мышь проходит мимо");
+    assert_eq!(c.event(LEFT, false, 20), (false, None));
+    assert_eq!(c.event(Input::WheelUp, true, 30), (false, None));
+    assert_eq!(
+        c.event(key(DELETE), true, 40),
+        (true, Some(CaptureOutcome::Cleared))
+    );
+    assert_eq!(c.event(key(DELETE), false, 50), (true, None));
+    assert!(c.0.is_finished());
+
+    // Ctrl+Delete — обычное сочетание
+    let mut c = Assigning(Capture::keyboard_only(ms(0)));
+    c.event(key(LCTRL), true, 10);
+    assert_eq!(c.event(key(DELETE), true, 20), (true, None));
+    assert_eq!(
+        c.event(key(DELETE), false, 30),
+        (true, assigned(&[key(LCTRL), key(DELETE)]))
+    );
+
+    // у клавиши диктовки Delete — обычная клавиша
+    let mut c = Assigning(Capture::new(ms(0)));
+    c.event(key(DELETE), true, 10);
+    assert_eq!(
+        c.event(key(DELETE), false, 20),
+        (true, assigned(&[key(DELETE)]))
+    );
 }

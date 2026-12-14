@@ -18,6 +18,7 @@ fn defaults() -> Settings {
         memory_mode: MemoryMode::KeepLoaded,
         microphone: None,
         language: Language::Ru,
+        menu_hotkey: None,
     }
 }
 
@@ -38,6 +39,8 @@ fn saved_settings_are_loaded_back() {
         memory_mode: MemoryMode::UnloadIdle,
         microphone: Some("Микрофон (USB \"Audio\")".to_string()),
         language: Language::En,
+        // Ctrl + M
+        menu_hotkey: Some(Hotkey(vec![Input::Key(0xA2), Input::Key(0x4D)])),
     };
     settings.save(&path).unwrap();
     assert_eq!(Settings::load(&path), settings);
@@ -81,4 +84,22 @@ fn missing_fields_and_empty_hotkey_fall_back_to_defaults() {
             ..defaults()
         }
     );
+}
+
+#[test]
+fn old_settings_without_menu_key_read_as_not_set() {
+    let path = temp_file("old");
+    // settings.json версии 1.0.x: поля клавиши меню ещё нет
+    fs::write(
+        &path,
+        r#"{"hotkey":[{"key":163}],"memory_mode":"keep_loaded","microphone":null,"language":"en"}"#,
+    )
+    .unwrap();
+    let settings = Settings::load(&path);
+    assert_eq!(settings.menu_hotkey, None);
+    assert_eq!(settings.language, Language::En);
+
+    // пустое сочетание — тоже «не задана»
+    fs::write(&path, r#"{"menu_hotkey":[]}"#).unwrap();
+    assert_eq!(Settings::load(&path).menu_hotkey, None);
 }

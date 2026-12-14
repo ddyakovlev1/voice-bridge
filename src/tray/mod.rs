@@ -4,8 +4,9 @@ mod menu;
 mod window;
 
 use std::ptr::null_mut;
+use std::time::Duration;
 
-use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT};
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
 use windows_sys::Win32::UI::Shell::*;
@@ -21,6 +22,10 @@ const ICON_SIZES: [usize; 5] = [16, 20, 24, 32, 48];
 /// Сообщение окну приложения о щелчке по значку.
 pub const WM_TRAY: u32 = WM_APP + 1;
 const ICON_ID: u32 = 1;
+/// Значок выбран с клавиатуры (Win+B → Enter или Пробел): `NIN_SELECT | NINF_KEY`.
+const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
+/// Щелчок по значку, пришедший столько после закрытия меню этим же щелчком, меню не открывает.
+pub const REOPEN_GUARD_MS: u64 = 500;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TrayCommand {
@@ -48,10 +53,68 @@ impl TrayCommand {
 }
 
 /// Откуда открыто меню.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 pub enum MenuOrigin {
     /// У курсора, как системное контекстное меню.
     Pointer,
+    /// У значка в трее (прямоугольник значка на экране), с клавиатуры: фокус у меню,
+    /// подсвечен пункт 1.
+    Icon(RECT),
+}
+
+/// Что сделали со значком (протокол `NOTIFYICON_VERSION_4`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IconEvent {
+    /// Щелчок левой или правой кнопкой: меню у курсора.
+    Click,
+    /// Enter или Пробел на значке (Win+B): меню у значка.
+    Keyboard,
+}
+
+/// Разбор `lParam` сообщения [`WM_TRAY`]: в младшем слове — событие.
+pub fn icon_event(lparam: LPARAM) -> Option<IconEvent> {
+    match (lparam as u32) & 0xFFFF {
+        NIN_SELECT | WM_CONTEXTMENU => Some(IconEvent::Click),
+        NIN_KEYSELECT => Some(IconEvent::Keyboard),
+        _ => None,
+    }
+}
+
+/// Левый верхний угол меню размера `size` у значка `icon`: со стороны рабочей области,
+/// где панель задач (снизу — над значком); значок внутри рабочей области (окно скрытых
+/// значков) — над ним, если там есть место, иначе под ним. Меню не вылезает за `work`.
+pub fn menu_position(icon: RECT, work: RECT, size: (i32, i32)) -> (i32, i32) {
+    let (width, height) = size;
+    let fit_x = |x: i32| x.min(work.right - width).max(work.left);
+    let fit_y = |y: i32| y.min(work.bottom - height).max(work.top);
+    if icon.top >= work.bottom {
+        (fit_x(icon.left), fit_y(work.bottom - height))
+    } else if icon.bottom <= work.top {
+        (fit_x(icon.left), fit_y(work.top))
+    } else if icon.right <= work.left {
+        (fit_x(work.left), fit_y(icon.top))
+    } else if icon.left >= work.right {
+        (fit_x(work.right - width), fit_y(icon.top))
+    } else if icon.top - height >= work.top {
+        (fit_x(icon.left), icon.top - height)
+    } else {
+        (fit_x(icon.left), fit_y(icon.bottom))
+    }
+}
+
+/// Щелчок по значку — тот самый, что закрыл меню (щелчок мимо меню пришёлся на значок
+/// и не позже [`REOPEN_GUARD_MS`]): меню снова не открывается.
+pub fn reopen_is_ignored(
+    closed_by_click_at: (i32, i32),
+    since_close: Duration,
+    icon: RECT,
+) -> bool {
+    let (x, y) = closed_by_click_at;
+    since_close <= Duration::from_millis(REOPEN_GUARD_MS)
+        && x >= icon.left
+        && x < icon.right
+        && y >= icon.top
+        && y < icon.bottom
 }
 
 /// Чем закончилось меню.
@@ -174,7 +237,8 @@ impl Tray {
 
     fn icon_data(&self) -> NOTIFYICONDATAW {
         let mut data = self.data();
-        data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+        // с версией 4 подсказка без NIF_SHOWTIP не показывается
+        data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
         data.uCallbackMessage = WM_TRAY;
         data.hIcon = if self.error { self.broken } else { self.normal };
         let tip = if self.error {
@@ -190,6 +254,29 @@ impl Tray {
     pub fn add(&self) {
         // SAFETY: структура заполнена, окно живо.
         unsafe { Shell_NotifyIconW(NIM_ADD, &self.icon_data()) };
+        // только с версией 4 оболочка сообщает о выборе значка с клавиатуры
+        let mut data = self.data();
+        data.Anonymous.uVersion = NOTIFYICON_VERSION_4;
+        // SAFETY: структура заполнена.
+        unsafe { Shell_NotifyIconW(NIM_SETVERSION, &data) };
+    }
+
+    /// Прямоугольник значка на экране; `None`, если оболочка его не знает.
+    pub fn icon_rect(&self) -> Option<RECT> {
+        // SAFETY: структура из чисел, нули допустимы.
+        let mut id: NOTIFYICONIDENTIFIER = unsafe { std::mem::zeroed() };
+        id.cbSize = size_of::<NOTIFYICONIDENTIFIER>() as u32;
+        id.hWnd = self.window;
+        id.uID = ICON_ID;
+        let mut rect = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        // SAFETY: обе структуры своего размера.
+        let result = unsafe { Shell_NotifyIconGetRect(&id, &mut rect) };
+        (result >= 0 && rect.right > rect.left && rect.bottom > rect.top).then_some(rect)
     }
 
     pub fn remove(&self) {
@@ -231,9 +318,15 @@ pub fn show_menu(
     window::run(window, state, origin, apply)
 }
 
+/// Закрывает открытое меню извне (повторное нажатие клавиши меню). Меню не открыто — ничего.
+pub fn close_open_menu() {
+    window::close_open();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     #[test]
     fn settings_keep_menu_open_and_key_capture_or_exit_close_it() {
@@ -253,5 +346,97 @@ mod tests {
         ] {
             assert!(!command.keeps_menu_open(), "{command:?}");
         }
+    }
+
+    fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
+        RECT {
+            left,
+            top,
+            right,
+            bottom,
+        }
+    }
+
+    const SIZE: (i32, i32) = (240, 300);
+
+    #[test]
+    fn menu_sits_by_the_icon_on_the_side_of_the_work_area() {
+        // панель задач снизу: над значком, левым краем у значка
+        let work = rect(0, 0, 1920, 1032);
+        assert_eq!(
+            menu_position(rect(1500, 1040, 1524, 1072), work, SIZE),
+            (1500, 732)
+        );
+        // у правого края экрана — не вылезает
+        assert_eq!(
+            menu_position(rect(1880, 1040, 1904, 1072), work, SIZE),
+            (1680, 732)
+        );
+        // сверху: под панелью
+        let work = rect(0, 48, 1920, 1080);
+        assert_eq!(
+            menu_position(rect(1500, 8, 1524, 40), work, SIZE),
+            (1500, 48)
+        );
+        // слева: справа от панели, на высоте значка, в пределах экрана
+        let work = rect(48, 0, 1920, 1080);
+        assert_eq!(menu_position(rect(8, 600, 40, 624), work, SIZE), (48, 600));
+        assert_eq!(
+            menu_position(rect(8, 1000, 40, 1024), work, SIZE),
+            (48, 780)
+        );
+        // справа: левее панели
+        let work = rect(0, 0, 1872, 1080);
+        assert_eq!(
+            menu_position(rect(1880, 600, 1912, 624), work, SIZE),
+            (1632, 600)
+        );
+        // значок внутри рабочей области (окно скрытых значков) — над ним
+        let work = rect(0, 0, 1920, 1032);
+        assert_eq!(
+            menu_position(rect(1400, 900, 1424, 924), work, SIZE),
+            (1400, 600)
+        );
+        // места над ним нет — под ним
+        assert_eq!(
+            menu_position(rect(1400, 100, 1424, 124), work, SIZE),
+            (1400, 124)
+        );
+    }
+
+    #[test]
+    fn icon_events_of_version_4_are_read_from_the_low_word() {
+        // в старшем слове — номер значка
+        let with_id = |event: u32| ((ICON_ID << 16) | event) as LPARAM;
+        assert_eq!(icon_event(with_id(0x400)), Some(IconEvent::Click));
+        assert_eq!(icon_event(with_id(0x401)), Some(IconEvent::Keyboard));
+        assert_eq!(
+            icon_event(with_id(0x007B)),
+            Some(IconEvent::Click),
+            "WM_CONTEXTMENU"
+        );
+        // мышиные сообщения приходят и с версией 4 — по ним меню не открывается дважды
+        assert_eq!(icon_event(with_id(WM_LBUTTONUP)), None);
+        assert_eq!(icon_event(with_id(WM_RBUTTONUP)), None);
+    }
+
+    #[test]
+    fn icon_click_right_after_closing_the_menu_by_it_is_ignored() {
+        let icon = rect(1700, 1040, 1724, 1072);
+        let ms = Duration::from_millis;
+        assert!(reopen_is_ignored((1710, 1050), ms(0), icon));
+        assert!(reopen_is_ignored((1710, 1050), ms(500), icon));
+        assert!(
+            !reopen_is_ignored((1710, 1050), ms(501), icon),
+            "позже — новое открытие"
+        );
+        assert!(
+            !reopen_is_ignored((1000, 500), ms(100), icon),
+            "щёлкнули мимо значка"
+        );
+        assert!(
+            !reopen_is_ignored((1724, 1050), ms(100), icon),
+            "правый край не внутри"
+        );
     }
 }

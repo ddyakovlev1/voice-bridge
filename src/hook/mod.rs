@@ -15,7 +15,8 @@ use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use crate::hotkey::{
-    Action, Capture, CaptureOutcome, Hotkey, Input, InputEvent, MouseButton, Recognizer,
+    Action, Capture, CaptureOutcome, ComboTrigger, Hotkey, Input, InputEvent, MouseButton,
+    Recognizer,
 };
 use crate::inject;
 
@@ -30,11 +31,15 @@ pub enum HookEvent {
     Captured(CaptureOutcome),
     /// Что сейчас зажато при назначении клавиши (для плашек в полоске).
     CaptureHeld(Vec<Input>),
+    /// Нажата клавиша меню: открыть меню или закрыть открытое.
+    MenuHotkey,
 }
 
 enum Command {
     SetHotkey(Hotkey),
-    StartCapture,
+    SetMenuHotkey(Option<Hotkey>),
+    /// `true` — захват клавиши меню: только клавиатура, Delete снимает назначение.
+    StartCapture(bool),
     Reset,
 }
 
@@ -42,6 +47,8 @@ type Sink = Box<dyn Fn(HookEvent) + Send>;
 
 struct State {
     recognizer: Recognizer,
+    /// Клавиша меню, если задана.
+    menu: Option<ComboTrigger>,
     capture: Option<Capture>,
     sink: Sink,
     epoch: Instant,
@@ -80,8 +87,18 @@ impl Hook {
         self.send(Command::SetHotkey(hotkey));
     }
 
+    /// `None` — клавиша меню не задана: хук ничего ради неё не глотает.
+    pub fn set_menu_hotkey(&self, hotkey: Option<Hotkey>) {
+        self.send(Command::SetMenuHotkey(hotkey));
+    }
+
     pub fn start_capture(&self) {
-        self.send(Command::StartCapture);
+        self.send(Command::StartCapture(false));
+    }
+
+    /// Захват клавиши меню: кнопки мыши и колесо не принимаются, Delete снимает назначение.
+    pub fn start_menu_capture(&self) {
+        self.send(Command::StartCapture(true));
     }
 
     /// Приложение само закончило запись.
@@ -100,6 +117,7 @@ impl Hook {
 fn run(hotkey: Hotkey, sink: Sink, inbox: Receiver<Command>, ready: Sender<io::Result<u32>>) {
     STATE.set(Some(State {
         recognizer: Recognizer::new(hotkey),
+        menu: None,
         capture: None,
         sink,
         epoch: Instant::now(),
@@ -146,9 +164,15 @@ fn on_command(command: Command) {
     with_state(|state| {
         match command {
             Command::SetHotkey(hotkey) => state.recognizer = Recognizer::new(hotkey),
-            Command::StartCapture => {
+            Command::SetMenuHotkey(hotkey) => state.menu = hotkey.map(ComboTrigger::new),
+            Command::StartCapture(keyboard_only) => {
                 state.recognizer.reset();
-                state.capture = Some(Capture::new(state.epoch.elapsed()));
+                let at = state.epoch.elapsed();
+                state.capture = Some(if keyboard_only {
+                    Capture::keyboard_only(at)
+                } else {
+                    Capture::new(at)
+                });
                 (state.sink)(HookEvent::CaptureHeld(Vec::new()));
             }
             Command::Reset => state.recognizer.reset(),
@@ -208,7 +232,34 @@ impl State {
         let at = self.epoch.elapsed();
         let event = InputEvent { input, down, at };
         let mut actions = Vec::new();
-        let swallow = if let Some(capture) = &mut self.capture {
+        let mut swallow = self.dictation_input(event, &mut actions);
+        // клавиша меню видит всё, чтобы знать, что зажато, но молчит при захвате и записи
+        if let (Some(menu), Input::Key(_)) = (&mut self.menu, input) {
+            if down {
+                for held in menu.held().to_vec() {
+                    if held != input && !inject::is_down(held) {
+                        menu.forget(held);
+                    }
+                }
+            }
+            menu.set_muted(self.capture.is_some() || !self.recognizer.is_idle());
+            let verdict = menu.on_input(event);
+            swallow |= verdict.swallow;
+            if verdict.fire {
+                if verdict.mask {
+                    actions.push(Action::Mask);
+                }
+                (self.sink)(HookEvent::MenuHotkey);
+            }
+        }
+        self.arm();
+        (swallow, actions)
+    }
+
+    /// Захват клавиши или распознавание клавиши диктовки.
+    fn dictation_input(&mut self, event: InputEvent, actions: &mut Vec<Action>) -> bool {
+        let InputEvent { input, down, .. } = event;
+        if let Some(capture) = &mut self.capture {
             let verdict = capture.on_input(event);
             if let Some(outcome) = verdict.outcome {
                 (self.sink)(HookEvent::Captured(outcome));
@@ -230,9 +281,7 @@ impl State {
             let verdict = self.recognizer.on_input(event);
             actions.extend(verdict.actions);
             verdict.swallow
-        };
-        self.arm();
-        (swallow, actions)
+        }
     }
 }
 

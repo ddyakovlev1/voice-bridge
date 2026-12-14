@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -16,7 +17,8 @@ use super::menu::{
     Entry, Hover, Kind, NumberInput, Panel, SUBMENU_GRACE_MS, entries, in_safe_triangle, margin,
     submenu_offset,
 };
-use super::{MenuOrigin, MenuOutcome, MenuState, TrayCommand};
+use super::{MenuOrigin, MenuOutcome, MenuState, TrayCommand, menu_position};
+use crate::inject::OWN_INPUT;
 
 const CLASS: &str = "VoiceBridgeMenu";
 /// Таймер корневого окна: конец ожидания курсора, идущего к подменю по диагонали.
@@ -609,6 +611,50 @@ unsafe extern "system" fn window_proc(
     }
 }
 
+/// Закрыть открытое меню извне. Вызывается из окна приложения, пока идёт цикл меню.
+pub(super) fn close_open() {
+    with_session(|s| {
+        if s.done.is_none() {
+            s.done = Some(None);
+        }
+    });
+    // цикл меню проверит `done` после этого сообщения; если меню нет — сообщение некому
+    // SAFETY: сообщение без указателей в очередь своего потока.
+    unsafe { PostThreadMessageW(GetCurrentThreadId(), WM_NULL, 0, 0) };
+}
+
+fn alt(up: bool) -> INPUT {
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VK_MENU,
+                wScan: 0,
+                dwFlags: if up { KEYEVENTF_KEYUP } else { 0 },
+                time: 0,
+                // хук пропускает свои нажатия мимо распознавателя
+                dwExtraInfo: OWN_INPUT,
+            },
+        },
+    }
+}
+
+/// Делает окно меню активным. Меню, открытое клавишей из другой программы, система может
+/// не пустить на передний план: тогда нажатие Alt (своё, помеченное) снимает запрет, и
+/// отпускание приходит уже окну меню.
+fn take_foreground(window: HWND) {
+    // SAFETY: окно создано этим потоком; массивы INPUT своего размера.
+    unsafe {
+        SetForegroundWindow(window);
+        if GetForegroundWindow() == window {
+            return;
+        }
+        SendInput(1, &alt(false), size_of::<INPUT>() as i32);
+        SetForegroundWindow(window);
+        SendInput(1, &alt(true), size_of::<INPUT>() as i32);
+    }
+}
+
 fn monitor_at(x: i32, y: i32) -> (RECT, i32) {
     // SAFETY: выходные структуры своего размера.
     unsafe {
@@ -652,12 +698,21 @@ pub(super) fn run(
 ) -> MenuOutcome {
     let class = wide(CLASS);
     let (cx, cy) = cursor();
-    let (work, dpi) = monitor_at(cx, cy);
+    let icon = match origin {
+        MenuOrigin::Icon(icon) => Some(icon),
+        MenuOrigin::Pointer => None,
+    };
+    // меню у значка — на мониторе значка
+    let (work, dpi) = match icon {
+        Some(r) => monitor_at((r.left + r.right) / 2, (r.top + r.bottom) / 2),
+        None => monitor_at(cx, cy),
+    };
     let panel = Panel::new(entries(state), dpi, work.right - work.left);
 
-    let (x, y) = match origin {
+    let (x, y) = match icon {
+        Some(icon) => menu_position(icon, work, (panel.width, panel.height)),
         // как у системного меню: от курсора вправо и вниз, у края — в другую сторону
-        MenuOrigin::Pointer => {
+        None => {
             let mut x = cx;
             let mut y = cy;
             if x + panel.width > work.right {
@@ -687,14 +742,18 @@ pub(super) fn run(
         if root_window.is_null() || sub_window.is_null() {
             return MenuOutcome::default();
         }
-        let root = Level::new(panel, (x, y), root_window);
+        let mut root = Level::new(panel, (x, y), root_window);
+        if icon.is_some() {
+            // открыто с клавиатуры: сразу подсвечен пункт 1
+            root.hover.current = root.panel.index_of(1);
+        }
         root.place(0);
         SESSION
             .with_borrow_mut(|slot| *slot = Some(Session::new(root, sub_window, work, (cx, cy))));
         with_session(|s| s.repaint());
         ShowWindow(root_window, SW_SHOW);
-        // без этого меню не закрывается щелчком мимо
-        SetForegroundWindow(root_window);
+        // без этого меню не закрывается щелчком мимо и не получает клавиши
+        take_foreground(root_window);
         SetFocus(root_window);
         SetCapture(root_window);
         // оболочка могла оставить «крутящийся» курсор после щелчка по значку

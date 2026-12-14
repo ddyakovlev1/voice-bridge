@@ -51,6 +51,8 @@ pub struct Settings {
     pub microphone: Option<String>,
     /// Язык интерфейса.
     pub language: Language,
+    /// Клавиша или сочетание, открывающее меню трея; `None` — не задана.
+    pub menu_hotkey: Option<Hotkey>,
 }
 
 impl Default for Settings {
@@ -60,6 +62,7 @@ impl Default for Settings {
             memory_mode: MemoryMode::default(),
             microphone: None,
             language: Language::default(),
+            menu_hotkey: None,
         }
     }
 }
@@ -74,6 +77,13 @@ impl Settings {
         let mut settings: Settings = serde_json::from_str(text).unwrap_or_default();
         if settings.hotkey.0.is_empty() {
             settings.hotkey = Settings::default().hotkey;
+        }
+        if settings
+            .menu_hotkey
+            .as_ref()
+            .is_some_and(|h| h.0.is_empty())
+        {
+            settings.menu_hotkey = None;
         }
         settings
     }

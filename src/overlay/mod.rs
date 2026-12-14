@@ -33,11 +33,23 @@ const SLIDE: i32 = 8;
 #[derive(Debug, Clone, PartialEq)]
 pub enum OverlayState {
     Hidden,
-    Recording { level: f32 },
+    Recording {
+        level: f32,
+    },
     Processing,
     Loading,
+    /// Назначение клавиши диктовки.
     Capture,
+    /// Назначение клавиши меню: свой заголовок, Delete снимает.
+    CaptureMenu,
     Message(String),
+}
+
+impl OverlayState {
+    /// Идёт назначение клавиши (диктовки или меню): полоска показывает плашки зажатого.
+    pub fn is_capture(&self) -> bool {
+        matches!(self, OverlayState::Capture | OverlayState::CaptureMenu)
+    }
 }
 
 struct View {
@@ -244,7 +256,7 @@ impl Overlay {
         VIEW.with_borrow_mut(|slot| {
             let Some(view) = slot.as_mut() else { return };
             view.keys = key_names(held);
-            if view.state == OverlayState::Capture && view.visible > 0.0 {
+            if view.state.is_capture() && view.visible > 0.0 {
                 view.paint();
             }
         });
@@ -262,7 +274,7 @@ impl Overlay {
                 view.levels.rotate_left(1);
                 view.levels[BARS - 1] = level;
             }
-            if new_kind && state == OverlayState::Capture {
+            if new_kind && state.is_capture() {
                 view.keys.clear();
             }
             if new_kind && matches!(state, OverlayState::Processing | OverlayState::Loading) {
