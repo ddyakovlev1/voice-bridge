@@ -52,4 +52,33 @@
 
 ## Что построили законченные таски
 
-(пусто — дописывается после каждого таска)
+**T01:**
+- `enum class Probe { Accepted, Refused }`; `FieldText.needsProbe(text, isShowingHint, selStart, selEnd)`; `FieldText.current(text, isShowingHint, selStart, selEnd, probe: Probe?)` — правило «текст == hintText» убрано.
+- `class Recording(samples: FloatArray, failed: Boolean)`; `Recorder.finish(): Recording`; `internal bufferCapacity()`, `requestStopForTest()`.
+- `DictationService.dictateSamples(samples, start, micFailed: Boolean = false)`; повтор `recheckFocus` через 200 мс до 10 раз (`focusAttempts`).
+- `TestFieldActivity`: `EXTRA_HINT_AS_TEXT="hintAsText"`, `EXTRA_TEXT="text"`, `EXTRA_CURSOR="cursor"`; стенд `debug/HintAsTextEditText`.
+- Тесты: JVM 224, инструментальных 37.
+
+**T02:**
+- `GestureController.down(x,y,t,centerX,centerY,instant=false)`, `DRAG_WINDOW_MS=250`.
+- `dictation/Haptics.kt`: `HapticKind{Press,Release}`, `HapticSpec{Primitive,Predefined,OneShot}`, `HapticPlan.choose(kind,sdk,primitivesSupported,amplitudeControl)`.
+- `ui/Ripples.kt`: `Ripples(periodMs,lifeMs,maxGrow)` — `start/stop/level/rings/active/smoothedLevel()`; `Ring(scale,alpha)`.
+- `FloatingButtonView.press(down)`, `pressedDown`, `haloPx(ctx)`, `windowPx(ctx)`; `SafeArea(left,top,right,bottom)`, `SafeArea.NONE`, `ButtonPosition.clamp/load(..., safe)`.
+- Theme: `RIPPLE_*`, `PRESS_SCALE`, `DURATION_PRESS/RELEASE`, `BREATH_*`.
+- Служба: запись стартует после кадра проседания (`Choreographer`); тик «отпускание» — перед `worker.submit`. Тестовые входы `touchForTest`, `forceStartForTest`, `hooksForTest`, `buttonPressedForTest`.
+- Версия 1.0.2 (versionCode 3). Тесты: JVM 280, инструментальных 45.
+
+## Команды (Android, PowerShell из корня репозитория)
+
+- JVM-тесты (проверка таска): `cd android; .\gradlew.bat test` — было 220 (110 × debug/release).
+- Один JVM-класс: `cd android; .\gradlew.bat testDebugUnitTest --tests "io.github.ddyakovlev1.voicebridge.dictation.GestureControllerTest"`.
+- Эмулятор: `& "$env:LOCALAPPDATA\Android\Sdk\emulator\emulator.exe" -avd vb_test -no-window -no-audio -no-snapshot -no-boot-anim` (в фоне), adb — `$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe`, ждать `sys.boot_completed`. Глушить по окончании таска только свой эмулятор.
+- Инструментальные: `cd android; .\gradlew.bat connectedDebugAndroidTest` — было 27; один класс `-Pandroid.testInstrumentationRunnerArguments.class=<FQCN>`. Эмулятор после долгой работы может завалить 10 тестов разом — перезапуск с `-wipe-data`.
+- Release-APK: `powershell -ExecutionPolicy Bypass -File build-android.ps1` (нужна `dist\model`).
+- Настоящий телефон, `settings.json` ПК и реестр — не трогать. Не коммитить: коммитит оркестратор.
+
+**F1:**
+- `FieldText.isStandardField(className, isEditable)`; `FieldText.needsProbe(text, isShowingHint, selStart, selEnd, canSetSelection)`; `FieldText.pasteAtCursor(..., canSetSelection, standardField)`; `FieldText.current(text, isShowingHint, selStart, selEnd, probe, canSetSelection = true, standardField = true)`.
+- `service/LabelPlacement.place(button, buttonSize, width, height, screenW, safe, gap)`.
+- Микрофон открывается на нити `voice-bridge-mic` сразу после касания; поздний/брошенный старт закрывается по номеру старта; `shutdown()` ставит финальное закрытие. Тестовые входы `micForTest`, `shutdownForTest`, `ServiceHarness.reconnect()`.
+- Тесты: JVM 298, инструментальных 52.

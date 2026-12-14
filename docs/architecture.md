@@ -48,11 +48,11 @@
 
 ## Решения
 
-`docs/adr/`: 0001 модель на CPU, 0002 отдельная `onnxruntime.dll`, 0003 `ort` без `load-dynamic`, 0004 ввод через Unicode `SendInput`, 0005 очистка правилами, 0006 собственная отрисовка меню и индикатора; Android: 0007 Kotlin, 0008 кнопка в окне службы специальных возможностей, 0009 модель в APK без сжатия и без интернета, 0010 жест и состояния — чистые автоматы, 0011 вставка через `ACTION_SET_TEXT` с запасными путями.
+`docs/adr/`: 0001 модель на CPU, 0002 отдельная `onnxruntime.dll`, 0003 `ort` без `load-dynamic`, 0004 ввод через Unicode `SendInput`, 0005 очистка правилами, 0006 собственная отрисовка меню и индикатора; Android: 0007 Kotlin, 0008 кнопка в окне службы специальных возможностей, 0009 модель в APK без сжатия и без интернета, 0010 жест и состояния — чистые автоматы, 0011 вставка через `ACTION_SET_TEXT` с запасными путями, 0012 пустое поле — проба курсора и класс поля, 0013 запись с касания и окно перетаскивания 250 мс, 0014 окно кнопки с полем под волны, 0015 микрофон на своей нити, 0016 вибрация — чистая функция по уровню API.
 
 ## Android
 
-Отдельный Gradle-проект `android/` (модуль `:app`, Kotlin, обычные View, без Compose), пакет `io.github.ddyakovlev1.voicebridge`; программа для ПК не затронута. Решения — `docs/adr/0007`–`0011`. Распознавание, очистка, язык и цвета — повтор кода для ПК на Kotlin, числа и правила те же (`src/asr`, `src/cleanup.rs`, `src/theme`).
+Отдельный Gradle-проект `android/` (модуль `:app`, Kotlin, обычные View, без Compose), пакет `io.github.ddyakovlev1.voicebridge`; программа для ПК не затронута. Решения — `docs/adr/0007`–`0016`. Распознавание, очистка, язык и цвета — повтор кода для ПК на Kotlin, числа и правила те же (`src/asr`, `src/cleanup.rs`, `src/theme`).
 
 ### Потоки
 
@@ -60,17 +60,18 @@
 |---|---|---|
 | Главная | `DictationService`: события доступности, касания кнопки, таймеры (`Handler`), запись, вставка | исполняет `Command` машины; ответы рабочей нити приходят в неё же |
 | Распознавание (`RecognitionWorker`, `voice-bridge-recognizer`) | владеет `Engine`, загрузка по `preload()`, выгрузка через 10 мин простоя, если включено | очередь заданий; ответы через `RecognitionListener` в главной нити, в порядке заданий |
+| Открытие микрофона (`voice-bridge-mic`) | `recorder.start()` с номером запуска, чтобы не блокировать отклик кнопки | результат — входами автомата в главной нити |
 | Запись (`Recorder`) | `AudioRecord` 16 кГц моно | `level()` читается по таймеру главной нити, `finish()` отдаёт `FloatArray` |
 
 ### Поток данных диктовки
 
 1. Фокус: `DictationService.recheckFocus` (события `TYPE_VIEW_FOCUSED`/`WINDOWS_CHANGED`/`WINDOW_STATE_CHANGED` и опрос раз в 1,5 с, пока кнопка на экране) ищет редактируемое поле не-пароль; `fieldId` -> `DictationMachine.fieldFocused`; машина отвечает `Show`/`Hide`.
-2. Касание: `FloatingButtonView` (окно `TYPE_ACCESSIBILITY_OVERLAY`) -> `GestureController` (`down/move/up/tick`) -> `Gesture` (`DragBy`, `HoldStart`, `HoldEnd`, `HoldCancel`, `Tap`) -> `DictationMachine.gesture`. Удержание начинается через 300 мс; увод пальца дальше 1,5 диаметра кнопки отменяет.
-3. Запись: `HoldStart` -> `StartRecording`: служба шлёт `worker.preload()` (модель грузится, пока человек говорит) и открывает `Recorder`. `HoldEnd` -> `StopAndRecognize(jobId, fieldId)` -> `finish()`. Короче `AudioRules.MIN_RECORDING_MS`, без звука или цифровая тишина — `machine.discarded`; предел — `AudioRules.MAX_SECONDS` (`recordingLimit`).
+2. Касание: `FloatingButtonView` (окно `TYPE_ACCESSIBILITY_OVERLAY`) -> `GestureController` (`down/move/up/tick`) -> `Gesture` (`DragBy`, `HoldStart`, `HoldEnd`, `HoldCancel`, `Tap`) -> `DictationMachine.gesture`. Запись начинается с касания (`instant`, ADR 0013): `HoldStart` на `down`; сдвиг дальше порога в первые 250 мс (`DRAG_WINDOW_MS`) — `HoldCancel` + `DragBy`, запись тихо выбрасывается; позже — перетаскивания нет, увод дальше 1,5 диаметра отменяет. В состоянии «галочка» жест прежний: удержание 300 мс. Окно кнопки больше кнопки на `halo` под волны, место кнопки хранится в её координатах (ADR 0014); отклик (проседание, вибрация по `HapticPlan`, ADR 0016) — на `ACTION_DOWN`.
+3. Запись: `HoldStart` -> `StartRecording`: служба шлёт `worker.preload()` (модель грузится, пока человек говорит) и открывает `Recorder` на нити `voice-bridge-mic` сразу после касания (ADR 0015): у каждого старта свой номер, поздний или брошенный закрывается по нему; сбой приходит как `recordingFailed`. `HoldEnd` -> `StopAndRecognize(jobId, fieldId)` -> `finish()`. Короче `AudioRules.MIN_RECORDING_MS`, без звука или цифровая тишина — `machine.discarded`; предел — `AudioRules.MAX_SECONDS` (`recordingLimit`).
 4. Распознавание: `worker.submit(jobId, samples)` -> `Engine.transcribe`: `Chunks.split` -> `MelFeatures` -> энкодер -> жадный RNN-T -> словарь -> сырой текст.
 5. Очистка: служба в `onRecognized` применяет `Cleanup.clean` и `Cleanup.forInsertion`; пустой результат — `discarded`, иначе `machine.recognized(jobId, text, t)`.
 6. Режим `CONFIRM`: кнопка показывает текст с галочкой (10 с), вставка по нажатию и только в то же поле; `DIRECT` вставляет сразу. Результат для другого поля: в `CONFIRM` сбрасывается, в `DIRECT` идёт в буфер обмена (`Insert(fieldId = null)`).
-7. Вставка: `Command.Insert` -> `TextInserter.insert`: `ACTION_SET_TEXT` с текстом, собранным `TextComposer` (учитывает выделение и подсказку) -> `ACTION_PASTE` через буфер -> только буфер обмена (`InsertResult.Copied`, сообщение «Скопировано, вставьте вручную»).
+7. Вставка: `Command.Insert` -> `TextInserter.insert`: `ACTION_SET_TEXT` с текстом, собранным `TextComposer` (учитывает выделение и подсказку; пустое ли поле, решает `FieldText` по тексту, выделению, пробе курсора `ACTION_SET_SELECTION` и классу поля, ADR 0012: нестандартное поле без пробы — через буфер) -> `ACTION_PASTE` через буфер -> только буфер обмена (`InsertResult.Copied`, сообщение «Скопировано, вставьте вручную»).
 
 Отладочный вход (только debug): `DebugDictateReceiver` -> `DictationService.dictateSamples` подставляет wav вместо `Recorder` и проходит шаги 2–7 как настоящее удержание.
 
