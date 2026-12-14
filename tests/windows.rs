@@ -9,6 +9,7 @@ use voice_bridge::config::MemoryMode;
 use voice_bridge::inject::has_text_target;
 use voice_bridge::overlay::{Overlay, OverlayState};
 use voice_bridge::tray::{MenuOrigin, MenuOutcome, MenuState, TrayCommand, show_menu};
+use windows_sys::Win32::Foundation::POINT;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     SetFocus, VK_DOWN, VK_ESCAPE, VK_NUMPAD1, VK_RETURN, VK_RIGHT,
 };
@@ -19,6 +20,31 @@ static FOREGROUND: Mutex<()> = Mutex::new(());
 
 fn foreground() -> MutexGuard<'static, ()> {
     FOREGROUND.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Удерживает курсор у левого верхнего угла меню: реальные WM_MOUSEMOVE не сбивают клавиши.
+struct CursorRestore(POINT);
+
+impl CursorRestore {
+    fn at_safe_menu_origin() -> CursorRestore {
+        let mut previous = POINT { x: 0, y: 0 };
+        // SAFETY: указатель возвращается в прежнюю точку при уничтожении guard.
+        assert_ne!(
+            unsafe { GetCursorPos(&mut previous) },
+            0,
+            "позиция курсора прочитана"
+        );
+        let restore = CursorRestore(previous);
+        assert_ne!(unsafe { SetCursorPos(100, 100) }, 0, "курсор перемещён");
+        restore
+    }
+}
+
+impl Drop for CursorRestore {
+    fn drop(&mut self) {
+        // SAFETY: восстанавливаем экранную позицию, сохранённую при создании guard.
+        unsafe { SetCursorPos(self.0.x, self.0.y) };
+    }
 }
 
 /// Ждёт видимое окно класса опросом, а не паузой наугад.
@@ -131,7 +157,18 @@ struct Run {
 /// смотрит, открыто ли меню, и шлёт `closing`. Настройки применяет своё `apply` — без реестра
 /// и `settings.json`.
 fn drive(keys: &'static [u16], settings: usize, closing: &'static [u16]) -> Run {
+    drive_opened(false, keys, settings, closing)
+}
+
+/// То же, что [`drive`], но меню открыто с клавиатуры (`from_keyboard`).
+fn drive_opened(
+    from_keyboard: bool,
+    keys: &'static [u16],
+    settings: usize,
+    closing: &'static [u16],
+) -> Run {
     let _turn = foreground();
+    let _cursor = CursorRestore::at_safe_menu_origin();
     let applied = Arc::new(Mutex::new(Vec::new()));
     let seen = applied.clone();
     let sender = thread::spawn(move || {
@@ -167,7 +204,13 @@ fn drive(keys: &'static [u16], settings: usize, closing: &'static [u16]) -> Run 
         }
         current.clone()
     };
-    let outcome = show_menu(null_mut(), &state(), MenuOrigin::Pointer, &mut apply);
+    let outcome = show_menu(
+        null_mut(),
+        &state(),
+        MenuOrigin::Pointer,
+        from_keyboard,
+        &mut apply,
+    );
     let open_after_keys = sender.join().unwrap();
     let applied = applied.lock().unwrap().clone();
     Run {
@@ -220,6 +263,17 @@ fn digit_and_enter_apply_setting_and_menu_stays_open() {
         run.applied,
         [TrayCommand::SetMicrophone(Some("Гарнитура".into()))]
     );
+    assert!(run.open_after_keys);
+    assert_eq!(run.outcome.command, None);
+    assert_eq!(find("VoiceBridgeMenu"), 0, "окна меню уничтожены");
+}
+
+#[test]
+fn menu_opened_from_keyboard_at_the_pointer_highlights_item_one() {
+    // значок без прямоугольника (скрытая область, ошибка) — меню у курсора, но пункт 1
+    // подсвечен: два раза вниз — пункт 3 «Запускать вместе с Windows»
+    let run = drive_opened(true, &[VK_DOWN, VK_DOWN, VK_RETURN], 1, &[VK_ESCAPE]);
+    assert_eq!(run.applied, [TrayCommand::ToggleAutostart]);
     assert!(run.open_after_keys);
     assert_eq!(run.outcome.command, None);
     assert_eq!(find("VoiceBridgeMenu"), 0, "окна меню уничтожены");

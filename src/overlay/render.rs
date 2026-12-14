@@ -39,11 +39,13 @@ pub fn tone_of(text: &str) -> Tone {
     // оба языка: сообщение могли составить до переключения
     let calm = [
         "Горячая клавиша:",
+        "Клавиша диктовки:",
         "Скопировано",
         "скопировано",
         "Выбранный микрофон отключён",
         "Клавиша меню",
         "Hotkey:",
+        "Dictation key:",
         "Menu key",
         "Copied",
         "The selected microphone is disconnected",
@@ -238,4 +240,17 @@ fn text_row(canvas: &mut Canvas, frame: &Frame, x: f32, middle: f32, max_width: 
         Some(max_width),
         color,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dictation_key_messages_are_notices() {
+        for text in ["Клавиша диктовки: Правый Ctrl", "Dictation key: Right Ctrl"]
+        {
+            assert_eq!(tone_of(text), Tone::Notice, "{text}");
+        }
+    }
 }

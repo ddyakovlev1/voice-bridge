@@ -57,8 +57,7 @@ impl TrayCommand {
 pub enum MenuOrigin {
     /// У курсора, как системное контекстное меню.
     Pointer,
-    /// У значка в трее (прямоугольник значка на экране), с клавиатуры: фокус у меню,
-    /// подсвечен пункт 1.
+    /// У значка в трее (прямоугольник значка на экране); способ открытия передаётся отдельно.
     Icon(RECT),
 }
 
@@ -67,23 +66,58 @@ pub enum MenuOrigin {
 pub enum IconEvent {
     /// Щелчок левой или правой кнопкой: меню у курсора.
     Click,
-    /// Enter или Пробел на значке (Win+B): меню у значка.
+    /// Enter/Пробел (Win+B), Shift+F10 или Apps: меню у значка.
     Keyboard,
 }
 
-/// Разбор `lParam` сообщения [`WM_TRAY`]: в младшем слове — событие.
+#[derive(Default)]
+pub(crate) struct IconEvents {
+    right_button_up: bool,
+}
+
+impl IconEvents {
+    pub(crate) fn read(&mut self, lparam: LPARAM) -> Option<IconEvent> {
+        let event = (lparam as u32) & 0xFFFF;
+        if event == WM_RBUTTONUP {
+            self.right_button_up = true;
+            return None;
+        }
+
+        let followed_right_button = std::mem::take(&mut self.right_button_up);
+        if event == WM_CONTEXTMENU && followed_right_button {
+            return Some(IconEvent::Click);
+        }
+
+        icon_event(lparam)
+    }
+}
+
+/// Разбирает отдельное уведомление значка по младшему слову `lParam`.
+/// `WM_CONTEXTMENU` без предшествующего `WM_RBUTTONUP` считается клавиатурным.
 pub fn icon_event(lparam: LPARAM) -> Option<IconEvent> {
     match (lparam as u32) & 0xFFFF {
-        NIN_SELECT | WM_CONTEXTMENU => Some(IconEvent::Click),
-        NIN_KEYSELECT => Some(IconEvent::Keyboard),
+        NIN_SELECT => Some(IconEvent::Click),
+        NIN_KEYSELECT | WM_CONTEXTMENU => Some(IconEvent::Keyboard),
         _ => None,
     }
 }
 
 /// Левый верхний угол меню размера `size` у значка `icon`: со стороны рабочей области,
-/// где панель задач (снизу — над значком); значок внутри рабочей области (окно скрытых
-/// значков) — над ним, если там есть место, иначе под ним. Меню не вылезает за `work`.
-pub fn menu_position(icon: RECT, work: RECT, size: (i32, i32)) -> (i32, i32) {
+/// где панель задач. `None`, если прямоугольник значка внутри рабочей области (скрытые
+/// значки — вызывающая сторона ставит меню у курсора).
+pub fn menu_position(icon: RECT, work: RECT, size: (i32, i32)) -> Option<(i32, i32)> {
+    if icon.left >= work.left
+        && icon.top >= work.top
+        && icon.right <= work.right
+        && icon.bottom <= work.bottom
+    {
+        None
+    } else {
+        Some(menu_position_at_icon(icon, work, size))
+    }
+}
+
+fn menu_position_at_icon(icon: RECT, work: RECT, size: (i32, i32)) -> (i32, i32) {
     let (width, height) = size;
     let fit_x = |x: i32| x.min(work.right - width).max(work.left);
     let fit_y = |y: i32| y.min(work.bottom - height).max(work.top);
@@ -313,9 +347,10 @@ pub fn show_menu(
     window: HWND,
     state: &MenuState,
     origin: MenuOrigin,
+    from_keyboard: bool,
     apply: &mut dyn FnMut(TrayCommand) -> MenuState,
 ) -> MenuOutcome {
-    window::run(window, state, origin, apply)
+    window::run(window, state, origin, from_keyboard, apply)
 }
 
 /// Закрывает открытое меню извне (повторное нажатие клавиши меню). Меню не открыто — ничего.
@@ -365,59 +400,76 @@ mod tests {
         let work = rect(0, 0, 1920, 1032);
         assert_eq!(
             menu_position(rect(1500, 1040, 1524, 1072), work, SIZE),
-            (1500, 732)
+            Some((1500, 732))
         );
         // у правого края экрана — не вылезает
         assert_eq!(
             menu_position(rect(1880, 1040, 1904, 1072), work, SIZE),
-            (1680, 732)
+            Some((1680, 732))
         );
         // сверху: под панелью
         let work = rect(0, 48, 1920, 1080);
         assert_eq!(
             menu_position(rect(1500, 8, 1524, 40), work, SIZE),
-            (1500, 48)
+            Some((1500, 48))
         );
         // слева: справа от панели, на высоте значка, в пределах экрана
         let work = rect(48, 0, 1920, 1080);
-        assert_eq!(menu_position(rect(8, 600, 40, 624), work, SIZE), (48, 600));
+        assert_eq!(
+            menu_position(rect(8, 600, 40, 624), work, SIZE),
+            Some((48, 600))
+        );
         assert_eq!(
             menu_position(rect(8, 1000, 40, 1024), work, SIZE),
-            (48, 780)
+            Some((48, 780))
         );
         // справа: левее панели
         let work = rect(0, 0, 1872, 1080);
         assert_eq!(
             menu_position(rect(1880, 600, 1912, 624), work, SIZE),
-            (1632, 600)
+            Some((1632, 600))
         );
-        // значок внутри рабочей области (окно скрытых значков) — над ним
+    }
+
+    #[test]
+    fn icon_in_the_hidden_icons_window_puts_the_menu_at_the_pointer() {
+        // окно скрытых значков стоит над панелью задач — внутри рабочей области
         let work = rect(0, 0, 1920, 1032);
-        assert_eq!(
-            menu_position(rect(1400, 900, 1424, 924), work, SIZE),
-            (1400, 600)
-        );
-        // места над ним нет — под ним
-        assert_eq!(
-            menu_position(rect(1400, 100, 1424, 124), work, SIZE),
-            (1400, 124)
-        );
+        assert_eq!(menu_position(rect(1400, 900, 1424, 924), work, SIZE), None);
+        assert_eq!(menu_position(rect(1400, 100, 1424, 124), work, SIZE), None);
+        // значок на панели задач — у значка
+        assert!(menu_position(rect(1500, 1040, 1524, 1072), work, SIZE).is_some());
     }
 
     #[test]
     fn icon_events_of_version_4_are_read_from_the_low_word() {
         // в старшем слове — номер значка
         let with_id = |event: u32| ((ICON_ID << 16) | event) as LPARAM;
-        assert_eq!(icon_event(with_id(0x400)), Some(IconEvent::Click));
-        assert_eq!(icon_event(with_id(0x401)), Some(IconEvent::Keyboard));
-        assert_eq!(
-            icon_event(with_id(0x007B)),
-            Some(IconEvent::Click),
-            "WM_CONTEXTMENU"
-        );
+        let mut events = IconEvents::default();
+        assert_eq!(events.read(with_id(0x400)), Some(IconEvent::Click));
+        assert_eq!(events.read(with_id(0x401)), Some(IconEvent::Keyboard));
         // мышиные сообщения приходят и с версией 4 — по ним меню не открывается дважды
-        assert_eq!(icon_event(with_id(WM_LBUTTONUP)), None);
-        assert_eq!(icon_event(with_id(WM_RBUTTONUP)), None);
+        assert_eq!(events.read(with_id(WM_LBUTTONUP)), None);
+    }
+
+    #[test]
+    fn context_menu_after_right_button_is_a_click_and_without_it_keyboard() {
+        let with_id = |event: u32| ((ICON_ID << 16) | event) as LPARAM;
+        let mut events = IconEvents::default();
+        // правая кнопка мыши: WM_RBUTTONUP, затем WM_CONTEXTMENU — меню у курсора
+        assert_eq!(events.read(with_id(WM_RBUTTONUP)), None);
+        assert_eq!(events.read(with_id(WM_CONTEXTMENU)), Some(IconEvent::Click));
+        // Shift+F10 или Apps на значке: один WM_CONTEXTMENU — как Enter (NIN_KEYSELECT)
+        assert_eq!(
+            events.read(with_id(WM_CONTEXTMENU)),
+            Some(IconEvent::Keyboard)
+        );
+        // щелчок левой не оставляет следа для следующего WM_CONTEXTMENU
+        assert_eq!(events.read(with_id(0x400)), Some(IconEvent::Click));
+        assert_eq!(
+            events.read(with_id(WM_CONTEXTMENU)),
+            Some(IconEvent::Keyboard)
+        );
     }
 
     #[test]

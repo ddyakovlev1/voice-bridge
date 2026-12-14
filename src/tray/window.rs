@@ -694,40 +694,39 @@ pub(super) fn run(
     app_window: HWND,
     state: &MenuState,
     origin: MenuOrigin,
+    from_keyboard: bool,
     apply: &mut dyn FnMut(TrayCommand) -> MenuState,
 ) -> MenuOutcome {
     let class = wide(CLASS);
     let (cx, cy) = cursor();
-    let icon = match origin {
-        MenuOrigin::Icon(icon) => Some(icon),
+    // меню у значка — на мониторе значка; значок в окне скрытых значков — у курсора
+    let at_icon = match origin {
+        MenuOrigin::Icon(icon) => {
+            let (work, dpi) =
+                monitor_at((icon.left + icon.right) / 2, (icon.top + icon.bottom) / 2);
+            let panel = Panel::new(entries(state), dpi, work.right - work.left);
+            menu_position(icon, work, (panel.width, panel.height)).map(|at| (work, panel, at))
+        }
         MenuOrigin::Pointer => None,
     };
-    // меню у значка — на мониторе значка
-    let (work, dpi) = match icon {
-        Some(r) => monitor_at((r.left + r.right) / 2, (r.top + r.bottom) / 2),
-        None => monitor_at(cx, cy),
-    };
-    let panel = Panel::new(entries(state), dpi, work.right - work.left);
-
-    let (x, y) = match icon {
-        Some(icon) => menu_position(icon, work, (panel.width, panel.height)),
+    let (work, panel, (x, y)) = at_icon.unwrap_or_else(|| {
+        let (work, dpi) = monitor_at(cx, cy);
+        let panel = Panel::new(entries(state), dpi, work.right - work.left);
         // как у системного меню: от курсора вправо и вниз, у края — в другую сторону
-        None => {
-            let mut x = cx;
-            let mut y = cy;
-            if x + panel.width > work.right {
-                x = cx - panel.width;
-            }
-            if y + panel.height > work.bottom {
-                y = cy - panel.height;
-            }
-            (
-                x.max(work.left).min(work.right - panel.width),
-                y.max(work.top).min(work.bottom - panel.height),
-            )
+        let mut x = cx;
+        let mut y = cy;
+        if x + panel.width > work.right {
+            x = cx - panel.width;
         }
-    };
-
+        if y + panel.height > work.bottom {
+            y = cy - panel.height;
+        }
+        let at = (
+            x.max(work.left).min(work.right - panel.width),
+            y.max(work.top).min(work.bottom - panel.height),
+        );
+        (work, panel, at)
+    });
     // SAFETY: класс и окна создаются и уничтожаются в этой функции.
     unsafe {
         let mut wc: WNDCLASSW = std::mem::zeroed();
@@ -743,8 +742,8 @@ pub(super) fn run(
             return MenuOutcome::default();
         }
         let mut root = Level::new(panel, (x, y), root_window);
-        if icon.is_some() {
-            // открыто с клавиатуры: сразу подсвечен пункт 1
+        if from_keyboard {
+            // Способ открытия не зависит от того, удалось ли получить прямоугольник значка.
             root.hover.current = root.panel.index_of(1);
         }
         root.place(0);

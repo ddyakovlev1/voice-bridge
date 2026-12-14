@@ -30,7 +30,7 @@ use crate::hook::{Hook, HookEvent};
 use crate::hotkey::{CaptureOutcome, conflicts};
 use crate::lang::{self, tr};
 use crate::overlay::{Overlay, OverlayState};
-use crate::tray::{self, IconEvent, MenuOrigin, MenuState, Tray, TrayCommand, WM_TRAY};
+use crate::tray::{self, IconEvent, IconEvents, MenuOrigin, MenuState, Tray, TrayCommand, WM_TRAY};
 use worker::{Job, Report, Worker};
 
 const TITLE: &str = "Voice Bridge";
@@ -252,7 +252,7 @@ impl App {
         self.settings.hotkey = hotkey.clone();
         self.hook.set_hotkey(hotkey);
         self.say(
-            format!("{}: {name}", tr("Горячая клавиша", "Hotkey")),
+            format!("{}: {name}", tr("Клавиша диктовки", "Dictation key")),
             MESSAGE_TIME,
         );
         self.save();
@@ -422,9 +422,12 @@ fn menu_state(app: &App, devices: Vec<String>) -> MenuState {
 thread_local! {
     /// Меню открыто: его модальный цикл идёт внутри обработчика окна приложения.
     static MENU_OPEN: Cell<bool> = const { Cell::new(false) };
+    /// Разбор сообщений значка: помнит, была ли перед `WM_CONTEXTMENU` правая кнопка мыши.
+    static ICON_EVENTS: RefCell<IconEvents> = RefCell::new(IconEvents::default());
 }
 
-/// Меню с клавиатуры (клавиша меню, Win+B → Enter): у значка, иначе у курсора.
+/// Меню с клавиатуры (клавиша меню, Win+B → Enter, Shift+F10 на значке): у значка,
+/// иначе у курсора; подсветка пункта 1 от места не зависит.
 fn icon_origin() -> MenuOrigin {
     with_app(|app| app.tray.icon_rect())
         .flatten()
@@ -445,7 +448,7 @@ fn closing_click() -> bool {
 }
 
 /// Меню открывается вне заимствования: пока оно открыто, окно получает сообщения.
-fn open_menu(window: HWND, origin: MenuOrigin) {
+fn open_menu(window: HWND, origin: MenuOrigin, from_keyboard: bool) {
     if MENU_OPEN.replace(true) {
         return;
     }
@@ -472,7 +475,7 @@ fn open_menu(window: HWND, origin: MenuOrigin) {
             }
             last.clone()
         };
-        let outcome = tray::show_menu(window, &state, origin, &mut apply);
+        let outcome = tray::show_menu(window, &state, origin, from_keyboard, &mut apply);
         with_app(|app| {
             app.closed_by_click = outcome.closed_by_click_at.map(|p| (p, Instant::now()));
             if let Some(command) = outcome.command {
@@ -495,19 +498,19 @@ unsafe extern "system" fn window_proc(
             unsafe { RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()) };
     }
     match message {
-        WM_TRAY => match tray::icon_event(lparam) {
+        WM_TRAY => match ICON_EVENTS.with_borrow_mut(|events| events.read(lparam)) {
             // щелчок, закрывший меню, не открывает его снова
             Some(IconEvent::Click) if !MENU_OPEN.get() && !closing_click() => {
-                open_menu(window, MenuOrigin::Pointer)
+                open_menu(window, MenuOrigin::Pointer, false)
             }
-            Some(IconEvent::Keyboard) if !MENU_OPEN.get() => open_menu(window, icon_origin()),
+            Some(IconEvent::Keyboard) if !MENU_OPEN.get() => open_menu(window, icon_origin(), true),
             _ => {}
         },
         WM_MENU_KEY => {
             if MENU_OPEN.get() {
                 tray::close_open_menu();
             } else {
-                open_menu(window, icon_origin());
+                open_menu(window, icon_origin(), true);
             }
         }
         WM_EVENT => {
