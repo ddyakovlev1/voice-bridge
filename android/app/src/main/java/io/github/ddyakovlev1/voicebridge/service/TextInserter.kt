@@ -50,19 +50,63 @@ enum class Probe { Accepted, Refused }
  * пробой курсора (см. [TextInserter]).
  */
 object FieldText {
-    /** Нужна ли проба: текст есть, подсказка не объявлена, а курсор не дальше начала. */
-    fun needsProbe(text: CharSequence?, isShowingHint: Boolean, selStart: Int, selEnd: Int): Boolean =
+    /**
+     * Нужна ли проба: текст есть, подсказка не объявлена, курсор не дальше начала и поле объявляет
+     * `ACTION_SET_SELECTION` ([canSetSelection]). Поле, которое курсор ставить не умеет, откажет и с
+     * настоящим текстом — такой отказ ничего не говорит, и пробы нет.
+     */
+    fun needsProbe(text: CharSequence?, isShowingHint: Boolean, selStart: Int, selEnd: Int, canSetSelection: Boolean): Boolean =
+        canSetSelection && textAtStart(text, isShowingHint, selStart, selEnd)
+
+    /**
+     * Не узнать, подсказка это или текст человека: текст у начала, а нестандартное поле курсор ставить
+     * не умеет. Тогда текст поля не заменяется вовсе — вставка в настоящее место курсора через буфер
+     * обмена: подсказка в поле не попадёт, текст человека не сотрётся. Стандартное поле так не
+     * вставляется: у него отсутствие `ACTION_SET_SELECTION` само говорит, что текст — подсказка.
+     */
+    fun pasteAtCursor(
+        text: CharSequence?,
+        isShowingHint: Boolean,
+        selStart: Int,
+        selEnd: Int,
+        canSetSelection: Boolean,
+        standardField: Boolean,
+    ): Boolean = !standardField && !canSetSelection && textAtStart(text, isShowingHint, selStart, selEnd)
+
+    /**
+     * Поле семейства `android.widget` (Telegram и большинство приложений — подклассы `EditText`, их
+     * узел так и называется). `TextView` объявляет `ACTION_SET_SELECTION` только при непустом
+     * настоящем тексте (`TextView.onInitializeAccessibilityNodeInfoInternal`).
+     */
+    fun isStandardField(className: CharSequence?, isEditable: Boolean): Boolean {
+        val name = className?.toString() ?: return false
+        return name == "android.widget.EditText" || name == "android.widget.TextView" ||
+            (isEditable && name.startsWith("android.widget."))
+    }
+
+    private fun textAtStart(text: CharSequence?, isShowingHint: Boolean, selStart: Int, selEnd: Int): Boolean =
         !isShowingHint && !text.isNullOrEmpty() && selStart <= 0 && selEnd <= 0
 
     /**
      * Текст пуст, если система сказала, что показана подсказка, текста нет или проба курсора
      * отказала (у пустого поля нет места для курсора за отданным текстом). Иначе — текст как есть:
-     * [probe] `null` — пробы не было (курсор дальше начала либо она не нужна).
+     * [probe] `null` — пробы не было (курсор дальше начала либо она не нужна). Стандартное поле
+     * ([standardField]) без `ACTION_SET_SELECTION` ([canSetSelection]) с текстом у начала — пусто:
+     * это подсказка, отданная как текст.
      */
-    fun current(text: CharSequence?, isShowingHint: Boolean, selStart: Int, selEnd: Int, probe: Probe?): String {
+    fun current(
+        text: CharSequence?,
+        isShowingHint: Boolean,
+        selStart: Int,
+        selEnd: Int,
+        probe: Probe?,
+        canSetSelection: Boolean = true,
+        standardField: Boolean = true,
+    ): String {
         if (isShowingHint) return ""
         val value = text?.toString().orEmpty()
         if (value.isEmpty()) return ""
+        if (standardField && !canSetSelection && textAtStart(text, isShowingHint, selStart, selEnd)) return ""
         return if (probe == Probe.Refused) "" else value
     }
 }
@@ -70,7 +114,8 @@ object FieldText {
 /**
  * Вставка текста в поле чужого приложения. Порядок: `ACTION_SET_TEXT` с текстом, собранным из
  * текущего и выделения (подсказка поля считается пустым текстом), затем курсор за вставленным;
- * не вышло — буфер обмена и `ACTION_PASTE`; не вышло и это — только буфер обмена.
+ * не вышло — буфер обмена и `ACTION_PASTE`; не вышло и это — только буфер обмена. Нестандартное
+ * поле, где не узнать, подсказка в нём или текст ([FieldText.pasteAtCursor]), сразу идёт путём буфера.
  */
 object TextInserter {
     fun insert(context: Context, node: AccessibilityNodeInfo, text: String): InsertResult {
@@ -78,12 +123,17 @@ object TextInserter {
         val selStart = node.textSelectionStart
         val selEnd = node.textSelectionEnd
         val fieldText = node.text
-        val probe = if (FieldText.needsProbe(fieldText, node.isShowingHintText, selStart, selEnd)) {
+        val canSetSelection = node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_SET_SELECTION }
+        val standard = FieldText.isStandardField(node.className, node.isEditable)
+        if (FieldText.pasteAtCursor(fieldText, node.isShowingHintText, selStart, selEnd, canSetSelection, standard)) {
+            return paste(context, node, text)
+        }
+        val probe = if (FieldText.needsProbe(fieldText, node.isShowingHintText, selStart, selEnd, canSetSelection)) {
             probeCursor(node, fieldText!!.length, selStart, selEnd)
         } else {
             null
         }
-        val current = FieldText.current(fieldText, node.isShowingHintText, selStart, selEnd, probe)
+        val current = FieldText.current(fieldText, node.isShowingHintText, selStart, selEnd, probe, canSetSelection, standard)
         val composed = TextComposer.compose(current, selStart, selEnd, text)
         val set = node.performAction(
             AccessibilityNodeInfo.ACTION_SET_TEXT,
@@ -101,6 +151,11 @@ object TextInserter {
             )
             return InsertResult.Inserted
         }
+        return paste(context, node, text)
+    }
+
+    /** Буфер обмена и `ACTION_PASTE` в место курсора; не вставилось — текст остаётся в буфере. */
+    private fun paste(context: Context, node: AccessibilityNodeInfo, text: String): InsertResult {
         if (!copy(context, text)) return InsertResult.Failed
         return if (node.performAction(AccessibilityNodeInfo.ACTION_PASTE)) InsertResult.Pasted else InsertResult.Copied
     }

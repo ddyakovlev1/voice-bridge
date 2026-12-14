@@ -38,6 +38,13 @@ class Recorder(private val context: Context) {
     @Volatile
     private var stopRequested = false
 
+    /**
+     * Номер записи. Нить чтения помнит свой: если `stop()` не дождался её (`join` истёк), а уже
+     * началась новая запись, проснувшаяся старая нить не пишет в чужую запись и не выставляет ей сбой.
+     */
+    @Volatile
+    private var generation = 0
+
     fun start(): StartResult {
         if (running) return StartResult.Busy
         if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
@@ -84,14 +91,10 @@ class Recorder(private val context: Context) {
             audio.release()
             return StartResult.Busy
         }
-        synchronized(lock) { count = 0 }
-        level = 0f
-        failed = false
-        stopRequested = false
+        val own = begin()
         record = audio
-        running = true
         thread = Thread(
-            { readLoop { chunk -> audio.read(chunk, 0, chunk.size, AudioRecord.READ_BLOCKING) } },
+            { readLoop(own) { chunk -> audio.read(chunk, 0, chunk.size, AudioRecord.READ_BLOCKING) } },
             "voice-bridge-recorder",
         ).also { it.start() }
         return StartResult.Ok
@@ -152,25 +155,39 @@ class Recorder(private val context: Context) {
 
     /** Для проверок: гонит цикл чтения по [read] вместо микрофона, как после `start()`. */
     internal fun pumpForTest(read: (FloatArray) -> Int) {
-        running = true
-        failed = false
-        stopRequested = false
-        readLoop(read)
+        readLoop(begin(), read)
     }
 
-    private fun readLoop(read: (FloatArray) -> Int) {
+    /** Новая запись: свой номер, пустой счёт, ни сбоя, ни просьбы остановиться. */
+    private fun begin(): Int = synchronized(lock) {
+        generation++
+        count = 0
+        level = 0f
+        failed = false
+        stopRequested = false
+        running = true
+        generation
+    }
+
+    private fun readLoop(own: Int, read: (FloatArray) -> Int) {
         val chunk = FloatArray(WINDOW)
         val limit = SAMPLE_RATE * AudioRules.MAX_SECONDS
-        while (running) {
+        while (running && generation == own) {
             val n = read(chunk)
             if (n <= 0) {
                 // нуль или ошибка: если остановку не просили, микрофон отвалился; после нашего stop()
                 // чтение честно отвечает «неверная операция» — это не сбой, а любая другая ошибка — сбой
-                if (!stopRequested || (n < 0 && n != AudioRecord.ERROR_INVALID_OPERATION)) failed = true
+                synchronized(lock) {
+                    // нить прошлой записи, которую stop() не дождался: новой записи её ошибка не касается
+                    if (generation != own) return
+                    if (!stopRequested || (n < 0 && n != AudioRecord.ERROR_INVALID_OPERATION)) failed = true
+                }
                 break
             }
+            if (generation != own) return
             level = AudioRules.level(if (n == chunk.size) chunk else chunk.copyOf(n))
             synchronized(lock) {
+                if (generation != own) return
                 if (count + n > samples.size && samples.size < limit) {
                     samples = samples.copyOf(minOf(limit, maxOf(samples.size * 2, count + n)))
                 }

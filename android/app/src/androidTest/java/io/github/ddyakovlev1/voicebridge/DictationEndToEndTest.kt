@@ -2,6 +2,8 @@ package io.github.ddyakovlev1.voicebridge
 
 import android.app.Instrumentation
 import android.app.UiAutomation
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.os.SystemClock
@@ -149,13 +151,44 @@ class DictationEndToEndTest {
         return selection
     }
 
+    /** Буфер обмена глазами приложения на переднем плане (читать его может только оно). */
+    private fun clipboardText(scenario: ActivityScenario<TestFieldActivity>): String? {
+        var text: String? = null
+        scenario.onActivity {
+            val clipboard = it.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            text = clipboard.primaryClip?.takeIf { clip -> clip.itemCount > 0 }?.getItemAt(0)?.text?.toString()
+        }
+        return text
+    }
+
+    private fun putClipboard(scenario: ActivityScenario<TestFieldActivity>, text: String) {
+        scenario.onActivity {
+            val clipboard = it.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(ClipData.newPlainText("test", text))
+        }
+    }
+
+    /** Стенд представляется службе стандартным полем, как подкласс `EditText` в Telegram. */
+    private fun assertStandFieldClass() {
+        val automation = instrumentation.getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
+        var className: CharSequence? = null
+        waitFor(10_000) {
+            className = automation.rootInActiveWindow?.findFocus(android.view.accessibility.AccessibilityNodeInfo.FOCUS_INPUT)?.className
+            className != null
+        }
+        assertEquals("android.widget.EditText", className?.toString())
+    }
+
     @Test
     fun aFieldThatHandsOutItsHintAsTextGetsOnlyTheRecognizedTextInDirectMode() {
         launchWith { putExtra(TestFieldActivity.EXTRA_HINT_AS_TEXT, true) }.use { scenario ->
             waitFor(20_000) { service().buttonCenter() != null }
+            assertStandFieldClass()
+            putClipboard(scenario, "буфер человека")
             dictate()
             waitFor(240_000) { fieldText(scenario).isNotEmpty() }
             assertEquals(EXPECTED, fieldText(scenario))
+            assertEquals("буфер обмена не тронут", "буфер человека", clipboardText(scenario))
         }
     }
 
@@ -164,12 +197,15 @@ class DictationEndToEndTest {
         settings.insertMode = InsertMode.CONFIRM
         launchWith { putExtra(TestFieldActivity.EXTRA_HINT_AS_TEXT, true) }.use { scenario ->
             waitFor(20_000) { service().buttonCenter() != null }
+            assertStandFieldClass()
+            putClipboard(scenario, "буфер человека")
             dictate()
             waitFor(240_000) { service().buttonState is ButtonState.Confirm }
             assertEquals("", fieldText(scenario))
             tap(service().buttonCenter()!!)
             waitFor(20_000) { fieldText(scenario).isNotEmpty() }
             assertEquals(EXPECTED, fieldText(scenario))
+            assertEquals("буфер обмена не тронут", "буфер человека", clipboardText(scenario))
         }
     }
 

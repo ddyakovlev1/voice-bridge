@@ -9,6 +9,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 @RunWith(AndroidJUnit4::class)
 class RecorderTest {
@@ -108,6 +110,55 @@ class RecorderTest {
         val recording = recorder.finish()
         assertTrue(recording.failed)
         assertEquals(2 * 800, recording.samples.size)
+    }
+
+    @Test
+    fun aReadThreadLeftFromThePreviousRecordingDoesNotSpoilTheNextOne() {
+        val recorder = Recorder(InstrumentationRegistry.getInstrumentation().targetContext)
+        val oldInsideRead = CountDownLatch(1)
+        val wakeOld = CountDownLatch(1)
+        val oldDone = CountDownLatch(1)
+        var oldCalls = 0
+        // прошлая запись: её нить висит в read дольше, чем stop() её ждал (join(500) истёк)
+        val old = Thread {
+            recorder.pumpForTest { chunk ->
+                if (++oldCalls == 1) {
+                    oldInsideRead.countDown()
+                    wakeOld.await(5, TimeUnit.SECONDS)
+                    chunk.fill(0.9f)
+                    chunk.size // проснулась с чужими данными
+                } else {
+                    -6 // и следом ошибка мёртвого микрофона
+                }
+            }
+            oldDone.countDown()
+        }
+        old.start()
+        assertTrue(oldInsideRead.await(5, TimeUnit.SECONDS))
+        // новая запись уже идёт, когда старая нить просыпается
+        var newCalls = 0
+        recorder.pumpForTest { chunk ->
+            when (++newCalls) {
+                1, 2 -> {
+                    chunk.fill(0.1f)
+                    chunk.size
+                }
+                3 -> {
+                    wakeOld.countDown()
+                    assertTrue(oldDone.await(5, TimeUnit.SECONDS))
+                    chunk.fill(0.1f)
+                    chunk.size
+                }
+                else -> {
+                    recorder.requestStopForTest()
+                    -3 // ERROR_INVALID_OPERATION: чтение после нашего же stop()
+                }
+            }
+        }
+        val recording = recorder.finish()
+        assertFalse("ошибка чужой нити — не сбой новой записи", recording.failed)
+        assertEquals("в новую запись не попало ничего чужого", 3 * 800, recording.samples.size)
+        assertTrue(recording.samples.all { it == 0.1f })
     }
 
     @Test

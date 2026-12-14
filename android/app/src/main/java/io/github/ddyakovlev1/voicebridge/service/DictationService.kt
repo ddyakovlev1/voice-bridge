@@ -13,7 +13,6 @@ import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
-import android.view.Choreographer
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.ViewConfiguration
@@ -43,6 +42,11 @@ import io.github.ddyakovlev1.voicebridge.ui.ButtonPosition
 import io.github.ddyakovlev1.voicebridge.ui.FloatingButtonView
 import io.github.ddyakovlev1.voicebridge.ui.LabelView
 import io.github.ddyakovlev1.voicebridge.ui.SafeArea
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Служба специальных возможностей: следит за фокусом редактируемого поля, показывает кнопку
@@ -71,7 +75,25 @@ class DictationService : AccessibilityService(), RecognitionListener, SharedPref
     private var vibrator: Vibrator? = null
     private var forcedStart: StartResult? = null
     private var startPending = false
+
+    /**
+     * Нить микрофона: `AudioRecord` открывается и закрывается здесь, а не в главной нити (открытие
+     * занимает десятки миллисекунд и замораживало бы анимацию нажатия). Одна нить — открытия и
+     * закрытия идут строго по очереди; без работы нить через несколько секунд уходит сама.
+     */
+    private val micThread = ThreadPoolExecutor(1, 1, MIC_THREAD_IDLE_S, TimeUnit.SECONDS, LinkedBlockingQueue()) { r ->
+        Thread(r, "voice-bridge-mic")
+    }.apply { allowCoreThreadTimeOut(true) }
+
+    /** Номер старта, которого ждёт главная нить; 0 — не ждёт никакого (отпустили, скрыли, выключили). */
+    private val wantedStart = AtomicLong(0)
+    private var startCounter = 0L
+
+    /** Только в нити микрофона: номер старта, чей `AudioRecord` сейчас может быть открыт. */
+    private var openStart = 0L
     private var onRecorderStartForTest: (() -> Unit)? = null
+    private var micOpenForTest: (() -> StartResult)? = null
+    private var micCloseForTest: (() -> Unit)? = null
     private var hapticLogForTest: MutableList<HapticKind>? = null
     private var screenW = 0
     private var screenH = 0
@@ -162,8 +184,12 @@ class DictationService : AccessibilityService(), RecognitionListener, SharedPref
         instance = null
         handler.removeCallbacksAndMessages(null)
         prefs.unregisterOnSharedPreferenceChangeListener(this)
-        if (recording) recorder.cancel()
+        // отложенный старт микрофона больше не нужен: ни колбэк, ни нить микрофона его не откроют
+        dropPendingStart()
+        if (recording) closeMic()
         recording = false
+        // открытие, которое уже шло в нити микрофона, закрывается там же, следом за ним
+        onMicThread { closeMic() }
         removeWindows()
         worker.shutdown()
     }
@@ -309,18 +335,77 @@ class DictationService : AccessibilityService(), RecognitionListener, SharedPref
             finishStart(injectedStart)
             return
         }
-        // микрофон открывается синхронно и держит главную нить: даём сначала нарисовать проседание
-        // кнопки, потом открываем (после кадра; звук не теряется дольше одного кадра)
+        // микрофон открывается в своей нити, главная только ждёт ответа: проседание и волны идут
+        // своим ходом. Начало — сообщением, после касания: обработка касания не ждёт ничего
+        val start = ++startCounter
         startPending = true
-        Choreographer.getInstance().postFrameCallback {
-            // сообщение из колбэка кадра выполнится после того, как кадр нарисован
-            handler.post {
-                if (!startPending) return@post
-                startPending = false
-                onRecorderStartForTest?.invoke()
-                finishStart(forcedStart ?: recorder.start())
+        wantedStart.set(start)
+        handler.post {
+            if (!stillWanted(start)) return@post
+            onRecorderStartForTest?.invoke()
+            val forced = forcedStart
+            if (forced != null) {
+                micOpened(start, forced)
+                return@post
+            }
+            onMicThread {
+                // отпустили, пока сообщение шло в очереди: микрофон не открываем вовсе
+                if (wantedStart.get() != start) return@onMicThread
+                // хвост прошлого брошенного старта, если его ещё не закрыли
+                if (openStart != 0L) closeMic()
+                openStart = 0L
+                val result = micOpenForTest?.invoke() ?: recorder.start()
+                if (result != StartResult.Ok) {
+                    handler.post { micOpened(start, result) }
+                    return@onMicThread
+                }
+                openStart = start
+                if (wantedStart.get() != start) {
+                    // пока открывали, отпустили, скрыли или выключили: сразу закрыть
+                    closeMic()
+                    openStart = 0L
+                    return@onMicThread
+                }
+                handler.post { micOpened(start, result) }
             }
         }
+    }
+
+    /** Старт [start] всё ещё нужен: служба жива, его не отменили и не сменил новый. */
+    private fun stillWanted(start: Long): Boolean =
+        instance === this && startPending && wantedStart.get() == start
+
+    /** Ответ нити микрофона, в главной нити. Опоздавший ответ (старт уже не нужен) закрывает микрофон. */
+    private fun micOpened(start: Long, result: StartResult) {
+        if (!stillWanted(start)) {
+            // служба выключена — закроет её последняя задача в нити микрофона; иначе закрываем здесь
+            if (result == StartResult.Ok && instance === this) {
+                onMicThread { if (openStart == start) { closeMic(); openStart = 0L } }
+            }
+            return
+        }
+        startPending = false
+        finishStart(result)
+    }
+
+    /** Старт, которого ждали, больше не нужен. */
+    private fun dropPendingStart() {
+        startPending = false
+        wantedStart.set(0)
+    }
+
+    private fun onMicThread(task: () -> Unit) {
+        try {
+            micThread.execute(task)
+        } catch (e: RejectedExecutionException) {
+            // нить микрофона не принимает задач: значит и открывать нечего
+        }
+    }
+
+    /** Закрывает микрофон и выбрасывает записанное. Зовётся из главной нити или из нити микрофона. */
+    private fun closeMic() {
+        micCloseForTest?.invoke()
+        recorder.cancel()
     }
 
     private fun finishStart(started: StartResult) {
@@ -357,13 +442,15 @@ class DictationService : AccessibilityService(), RecognitionListener, SharedPref
 
     private fun stopRecording(cancel: Boolean): Recording? {
         handler.removeCallbacks(limitTick)
-        startPending = false // микрофон ещё не открывали: открывать уже не нужно
+        // микрофон ещё не открыт: открывать уже не нужно, а открывающийся закроется в своей нити
+        dropPendingStart()
         if (!recording) return null
         recording = false
         return if (cancel) {
-            recorder.cancel()
+            closeMic()
             null
         } else {
+            micCloseForTest?.invoke()
             recorder.finish()
         }
     }
@@ -556,8 +643,9 @@ class DictationService : AccessibilityService(), RecognitionListener, SharedPref
         handler.removeCallbacks(poll)
         handler.removeCallbacks(levelTick)
         handler.removeCallbacks(gestureTick)
+        if (recording) closeMic()
         recording = false
-        startPending = false
+        dropPendingStart()
         touching = false
         removeWindows()
         state = ButtonState.Idle
@@ -602,15 +690,18 @@ class DictationService : AccessibilityService(), RecognitionListener, SharedPref
             android.view.View.MeasureSpec.UNSPECIFIED,
             android.view.View.MeasureSpec.UNSPECIFIED,
         )
-        val width = tag.measuredWidth
-        val height = tag.measuredHeight
-        val gap = Math.round(8 * resources.displayMetrics.density)
         // подпись стоит у самой кнопки, а не у края окна с полем под волны
-        val buttonX = anchor.x + halo
-        val buttonY = anchor.y + halo
-        params.x = (buttonX + buttonSize / 2 - width / 2).coerceIn(gap, maxOf(gap, screenW - width - gap))
-        val above = buttonY - height - gap
-        params.y = if (above >= gap) above else buttonY + buttonSize + gap
+        val at = LabelPlacement.place(
+            ButtonPoint(anchor.x + halo, anchor.y + halo),
+            buttonSize,
+            tag.measuredWidth,
+            tag.measuredHeight,
+            screenW,
+            safe,
+            Math.round(8 * resources.displayMetrics.density),
+        )
+        params.x = at.x
+        params.y = at.y
         runCatching { windowManager.updateViewLayout(tag, params) }
     }
 
@@ -732,6 +823,18 @@ class DictationService : AccessibilityService(), RecognitionListener, SharedPref
         forcedStart = result
     }
 
+    /**
+     * Для проверок: микрофон «открывает» [open] (в нити микрофона, вместо `AudioRecord`), а каждое
+     * закрытие сообщается в [close]; `null` — по-настоящему.
+     */
+    internal fun micForTest(open: (() -> StartResult)?, close: (() -> Unit)?) {
+        micOpenForTest = open
+        micCloseForTest = close
+    }
+
+    /** Для проверок: выключение службы так, как его делает система (`onUnbind`). */
+    internal fun shutdownForTest() = shutdown()
+
     companion object {
         @Volatile
         var instance: DictationService? = null
@@ -744,5 +847,6 @@ class DictationService : AccessibilityService(), RecognitionListener, SharedPref
         private const val FOCUS_RETRIES = 10
         private const val APPEAR_MS = 320L
         private const val APPEAR_SCALE = 0.8f
+        private const val MIC_THREAD_IDLE_S = 5L
     }
 }

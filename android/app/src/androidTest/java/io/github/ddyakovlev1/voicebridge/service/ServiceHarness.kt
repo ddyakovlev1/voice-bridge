@@ -25,6 +25,16 @@ object ServiceHarness {
         waitFor(30_000) { DictationService.instance != null }
     }
 
+    /** Служба заново: система отвязывает старую и привязывает новую; сохранённое `previous` не трогается. */
+    fun reconnect() {
+        disable()
+        // служба могла выключиться сама (instance уже null): даём системе её отвязать до нового включения
+        Thread.sleep(2_000)
+        shell("settings put secure enabled_accessibility_services $SERVICE")
+        shell("settings put secure accessibility_enabled 1")
+        waitFor(30_000) { DictationService.instance != null }
+    }
+
     fun disable() {
         shell("settings delete secure enabled_accessibility_services")
         waitFor(30_000) { DictationService.instance == null }
