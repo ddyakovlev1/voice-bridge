@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ddyakovlev1/voice-bridge/releases/latest"><img src="https://img.shields.io/badge/Windows-v1.0.3-ff7a1a?style=flat-square" alt="Latest Windows release"></a>
+  <a href="https://github.com/ddyakovlev1/voice-bridge/releases/latest"><img src="https://img.shields.io/badge/Windows-v1.1.0-ff7a1a?style=flat-square" alt="Latest Windows release"></a>
   <a href="https://github.com/ddyakovlev1/voice-bridge/releases/tag/android-v1.0.2"><img src="https://img.shields.io/badge/Android-v1.0.2-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android v1.0.2"></a>
   <img src="https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078D6?style=flat-square&logo=windows&logoColor=white" alt="Windows 10/11 x64">
   <img src="https://img.shields.io/badge/Rust-2024-000000?style=flat-square&logo=rust&logoColor=white" alt="Rust 2024">
@@ -37,7 +37,7 @@ Your voice is never sent anywhere. The app itself contains no network code: you 
   <img src="docs/assets/tray-menu-en.png" alt="Tray menu with the microphone submenu" width="600">
 </p>
 
-<p align="center"><sub>Tray menu: hotkey, microphone, memory mode, start with Windows and language.</sub></p>
+<p align="center"><sub>Tray menu: item numbers on the left, digit and Enter selection, Settings with dictation and menu keys.</sub></p>
 
 | Recording | Recognizing | Text in clipboard |
 |:---:|:---:|:---:|
@@ -51,7 +51,8 @@ Your voice is never sent anywhere. The app itself contains no network code: you 
 - **Cleanup without a second neural network.** Rules remove hesitation sounds, filler words and repeats, and fix commas, spaces and capitalization. The meaning is not rewritten.
 - **Types into any field.** Unicode via `SendInput`, so emoji and Cyrillic survive. A space follows the text, so you can dictate the next phrase right away. If no text field has focus (on the desktop, for example), the window runs as administrator or input is blocked, the text goes to the clipboard and a “Copied, Ctrl+V” pill appears.
 - **Custom menu and indicator.** Dark theme, own windows, DPI-aware. Animations are turned off together with Windows animations.
-- **Settings in the tray.** Hotkey, microphone, start with Windows, memory mode and interface language.
+- **Numbered menu with keyboard control.** Each item has a number on the left: press a digit to highlight it, Enter to choose. Applying a setting, ticking a checkbox or opening a submenu keeps the menu open; it closes on a second click on the tray icon, a click outside, Esc in the root or pressing the menu key again.
+- **Your own menu key.** Settings holds "Dictation key…" and "Menu key…" (a key or combination; not set by default). The menu can also be opened from the keyboard: Win+B → Enter on the tray icon.
 - **Memory mode.** “Keep the model loaded” gives a fast start and takes about 300 MB of RAM. “Unload when idle” leaves about 40 MB after 10 minutes without dictation.
 - **Command line.** `voice-bridge.exe --transcribe file.wav` recognizes a recording and prints the cleaned text.
 
@@ -93,7 +94,8 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 
 On the first run, `settings.json` is created next to the exe with the defaults:
 
-- hotkey — **Right Ctrl**;
+- dictation key — **Right Ctrl**;
+- menu key — **not set**;
 - microphone — **system default**;
 - memory mode — **keep the model loaded**;
 - start with Windows — off.
@@ -102,13 +104,15 @@ If the file is deleted or damaged, the app does not crash: it uses the defaults 
 
 ## Tray settings
 
+Each menu item has a number on the left: press a digit to highlight it, `Enter` to choose. Two-digit numbers are typed as two digits within a second. Applying a setting or ticking a checkbox keeps the menu open.
+
 | Menu item | What it does |
 |---|---|
-| **Hotkey…** | Enters capture mode. Hold the keys or mouse buttons you want and release: everything held at the moment of the first release is remembered. `Esc` cancels. |
 | **Microphone** | System default or any connected device. The list refreshes in the background, so the menu opens at once. If the chosen microphone is disconnected, the system one is used and the indicator says so. |
 | **Memory mode** | Keep the model loaded, or unload it after 10 idle minutes. |
 | **Start with Windows** | Adds or removes an entry in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. |
 | **Language** | Russian or English interface, applied at once. |
+| **Settings** | "Dictation key…" and "Menu key…" — capture a key or combination: hold and release; `Esc` cancels, `Delete` clears the menu key. A key already used for dictation is not saved. |
 | **Exit** | Closes the app. |
 
 Settings are stored in `settings.json` next to the exe.
