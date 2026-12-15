@@ -23,3 +23,16 @@ fn mic_follows_lucide_geometry_on_24_grid() {
     // цвет иконки — токен accent
     assert_eq!(canvas.pixel(12, 21).r, theme::ACCENT.r);
 }
+
+#[test]
+fn chevron_left_points_left_with_vertex_at_x9() {
+    let mut canvas = Canvas::new(24, 24);
+    icons::draw(&mut canvas, Icon::ChevronLeft, 0.0, 0.0, 24.0, theme::INK_2);
+    // путь m15 18-6-6 6-6: вершина (9, 12), концы (15, 18) и (15, 6)
+    assert!(lit(&canvas, 9, 12), "вершина слева");
+    assert!(lit(&canvas, 12, 15), "середина нижнего луча");
+    assert!(lit(&canvas, 11, 9), "середина верхнего луча");
+    // справа от вершины внутри угла и у правого края пусто: стрелка не смотрит вправо
+    assert!(!lit(&canvas, 15, 12), "внутри угла");
+    assert!(!lit(&canvas, 20, 12), "правый край");
+}

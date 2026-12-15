@@ -8,7 +8,7 @@ use crate::theme::{self, Canvas, Color, Rect};
 pub enum Icon {
     Mic,
     Check,
-    ChevronRight,
+    ChevronLeft,
     LoaderCircle,
     Keyboard,
     CircleAlert,
@@ -23,7 +23,7 @@ fn paths(icon: Icon) -> &'static [&'static str] {
             "M12 19v3",
         ],
         Icon::Check => &["M20 6 9 17l-5-5"],
-        Icon::ChevronRight => &["m9 18 6-6-6-6"],
+        Icon::ChevronLeft => &["m15 18-6-6 6-6"],
         Icon::LoaderCircle => &["M21 12a9 9 0 1 1-6.219-8.56"],
         Icon::Keyboard => &[
             "M10 8h.01M12 12h.01M14 8h.01M16 12h.01M18 8h.01M6 8h.01M7 16h10M8 12h.01",

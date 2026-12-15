@@ -28,6 +28,7 @@ fn tokens_match_black_oranje_tokens_json() {
     assert_eq!(theme::RADIUS_SM, 6);
     assert_eq!(theme::RADIUS_MD, 10);
     assert_eq!(theme::MENU_ITEM_HEIGHT, 30);
+    assert_eq!(theme::MENU_ARROW_COLUMN, 16);
 }
 
 #[test]

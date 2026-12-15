@@ -125,12 +125,14 @@ pub const SHADOW_COLOR: Color = Color::rgba(0, 0, 0, 128);
 pub const SHADOW_RING: Color = Color::rgba(255, 255, 255, 15);
 
 // Размеры компонентов, px при 96 DPI
-/// ContextMenu: высота пункта, колонка под отметку, наименьшая ширина.
+/// ContextMenu: высота пункта, колонка под отметку (справа), наименьшая ширина.
 pub const MENU_ITEM_HEIGHT: i32 = 30;
 pub const MENU_MARK_COLUMN: i32 = 16;
 pub const MENU_MIN_WIDTH: i32 = 220;
-/// Колонка порядкового номера пункта слева от отметки: вмещает две цифры подписи-подсказки.
+/// Колонка порядкового номера пункта: вмещает две цифры подписи-подсказки.
 pub const MENU_NUMBER_COLUMN: i32 = 16;
+/// Колонка стрелки подменю слева от номера: есть в каждой строке, чтобы цифры стояли ровно.
+pub const MENU_ARROW_COLUMN: i32 = 16;
 /// Индикатор: высота пилюли и её наименьшая ширина.
 pub const PILL_HEIGHT: i32 = 44;
 pub const PILL_MIN_WIDTH: i32 = 220;

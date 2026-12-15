@@ -69,40 +69,158 @@ fn menu_has_fixed_item_height_and_hover_fill() {
     save("menu.png", &hovered, theme::SURFACE_3, 2);
 }
 
-/// Колонки строки меню при 96 DPI от левого края картинки: номер, затем отметка.
-const NUMBER_COLUMN: std::ops::Range<usize> = 24 + 4 + 8..24 + 4 + 8 + 16;
-const MARK_COLUMN: std::ops::Range<usize> = 24 + 4 + 8 + 16 + 4..24 + 4 + 8 + 16 + 4 + 16;
+/// Колонки строки меню при 96 DPI от левого края картинки: значок стрелки подменю (его чернила
+/// начинаются у отступа строки) и правее — однозначные номера.
+const ARROW_COLUMN: std::ops::Range<usize> = 24 + 4 + 2..24 + 4 + 2 + 16;
+const NUMBER_COLUMN: std::ops::Range<usize> = 24 + 4 + 19..24 + 4 + 28;
 
-#[test]
-fn menu_marks_checked_items_with_accent_check() {
-    let state = menu_state();
-    let image = tray::menu_preview(&state, None, None, 96);
-    // пункт «Запускать вместе с Windows» — третий, включён
-    let m = 24usize;
-    let row2_top = m + 4 + 2 * 30;
+/// Колонка галочки у правого края строки картинки шириной `width` (отступ справа 8).
+fn mark_column(width: usize) -> std::ops::Range<usize> {
+    let row_right = width - 24 - 4;
+    row_right - 8 - 16..row_right - 8
+}
+
+/// Оранжевые пиксели галочки в прямоугольнике.
+fn accent_pixels(image: &Canvas, xs: std::ops::Range<usize>, ys: std::ops::Range<usize>) -> usize {
     let mut accent = 0;
-    for y in row2_top..row2_top + 30 {
-        for x in MARK_COLUMN {
+    for y in ys {
+        for x in xs.clone() {
             let p = image.pixel(x, y);
             if p.a > 200 && p.r > 200 && p.g > 90 && p.g < 160 && p.b < 80 {
                 accent += 1;
             }
         }
     }
+    accent
+}
+
+#[test]
+fn menu_marks_checked_items_with_accent_check_at_the_right_edge() {
+    let state = menu_state();
+    let image = tray::menu_preview(&state, None, None, 96);
+    let marks = mark_column(image.width);
+    // пункт «Запускать вместе с Windows» — третий, включён
+    let m = 24usize;
+    let row2_top = m + 4 + 2 * 30;
+    let accent = accent_pixels(&image, marks.clone(), row2_top..row2_top + 30);
     assert!(
         accent >= 6,
-        "в колонке отметки нет оранжевой галочки: {accent} пикселей"
+        "в колонке отметки справа нет оранжевой галочки: {accent} пикселей"
     );
+    // слева, где раньше стояла галочка, её нет
+    let left = accent_pixels(&image, 24..image.width / 2, row2_top..row2_top + 30);
+    assert_eq!(left, 0, "галочка осталась слева");
     // у подменю «Микрофон» колонка пуста
     let mut lit = 0;
     for y in m + 4..m + 4 + 30 {
-        for x in MARK_COLUMN {
+        for x in marks.clone() {
             if image.pixel(x, y) != theme::SURFACE {
                 lit += 1;
             }
         }
     }
     assert_eq!(lit, 0, "колонка отметки не пуста");
+}
+
+/// Подменю слева от корня: ширина подменю и верхний край строки `item` подменю пункта `root_row`.
+fn left_submenu(image_width: usize, root_only_width: usize) -> (usize, std::ops::Range<usize>) {
+    // корень сдвинут вправо на ширину подменю минус заход на корень (4)
+    let sub_width = image_width - root_only_width + 4;
+    let sub_canvas_width = sub_width + 2 * 24;
+    (sub_canvas_width, mark_column(sub_canvas_width))
+}
+
+#[test]
+fn submenus_open_to_the_left_with_checks_at_their_right_edge() {
+    let state = menu_state();
+    let root_only = tray::menu_preview(&state, None, None, 96);
+    // (пункт корня, номер отмеченной строки подменю, номера неотмеченных)
+    for (root_row, checked, unchecked) in [(0usize, 1usize, &[0usize, 2][..]), (3, 0, &[1][..])] {
+        let open = tray::menu_preview(&state, None, Some(root_row), 96);
+        assert!(
+            open.width > root_only.width,
+            "подменю добавило ширину слева"
+        );
+        let (_, marks) = left_submenu(open.width, root_only.width);
+        let top = |item: usize| 28 + 30 * root_row + 30 * item;
+        let ok = accent_pixels(&open, marks.clone(), top(checked)..top(checked) + 30);
+        assert!(
+            ok >= 6,
+            "подменю {root_row}: нет галочки у отмеченной строки"
+        );
+        for &item in unchecked {
+            let none = accent_pixels(&open, marks.clone(), top(item)..top(item) + 30);
+            assert_eq!(
+                none, 0,
+                "подменю {root_row}: лишняя галочка в строке {item}"
+            );
+        }
+        // корень остался справа: его строка «Запускать с Windows» с галочкой на правом краю
+        let shift = open.width - root_only.width;
+        let root_marks = mark_column(open.width);
+        let row2 = 24 + 4 + 2 * 30;
+        assert!(
+            accent_pixels(&open, root_marks, row2..row2 + 30) >= 6,
+            "{shift}"
+        );
+    }
+}
+
+#[test]
+fn menu_arrows_sit_left_of_numbers_and_point_left() {
+    let state = menu_state();
+    let image = tray::menu_preview(&state, None, None, 96);
+    let m = 24usize;
+    let row_top = |row: usize| {
+        if row > 5 {
+            m + 4 + 5 * 30 + 9 + (row - 6) * 30
+        } else {
+            m + 4 + row * 30
+        }
+    };
+    // 0 Микрофон, 1 Режим памяти, 3 Язык, 4 Настройки — со стрелкой; 2 и 6 — без
+    for row in [0, 1, 3, 4] {
+        let top = row_top(row);
+        let mid = top as f32 + 14.5;
+        let lit: Vec<(usize, usize)> = (top..top + 30)
+            .flat_map(|y| ARROW_COLUMN.map(move |x| (x, y)))
+            .filter(|&(x, y)| {
+                let p = image.pixel(x, y);
+                p != theme::SURFACE && p.a > 128 && (p.r as i32 - p.g as i32).abs() <= 12
+            })
+            .collect();
+        assert!(lit.len() >= 8, "у строки {row} нет стрелки: {}", lit.len());
+        let min_x = lit.iter().map(|p| p.0).min().unwrap();
+        let max_x = lit.iter().map(|p| p.0).max().unwrap();
+        let spread = |x: usize| {
+            let ys: Vec<f32> = lit
+                .iter()
+                .filter(|p| p.0 == x)
+                .map(|p| (p.1 as f32 - mid).abs())
+                .collect();
+            ys.iter().sum::<f32>() / ys.len() as f32
+        };
+        assert!(
+            spread(min_x) < 2.5 && spread(max_x) > 3.0,
+            "строка {row}: стрелка смотрит не влево ({} у вершины, {} у концов)",
+            spread(min_x),
+            spread(max_x)
+        );
+        // стрелка целиком левее колонки номера
+        assert!(max_x < NUMBER_COLUMN.start, "строка {row}");
+    }
+    for row in [2, 6] {
+        let top = row_top(row);
+        for y in top..top + 30 {
+            for x in ARROW_COLUMN {
+                assert_eq!(
+                    image.pixel(x, y),
+                    theme::SURFACE,
+                    "у строки {row} нет стрелки"
+                );
+            }
+        }
+    }
 }
 
 /// Серые пиксели номера в колонке номера строки `row` (строки по 30, разделитель после пятой)
@@ -132,7 +250,7 @@ fn number_pixels(image: &Canvas, row: usize, fill: theme::Color) -> (usize, usiz
 }
 
 #[test]
-fn menu_numbers_items_in_grey_column_left_of_mark() {
+fn menu_numbers_items_in_grey_column_right_of_arrow() {
     let state = menu_state();
     let image = tray::menu_preview(&state, None, None, 96);
     // строки 0–4 — пункты 1–5, 6 — «Выход» (6); разделитель номера не получает
@@ -497,5 +615,56 @@ fn text_pills_hug_their_text_and_stay_centered() {
                 "{state:?} {dpi}: слева {left}, справа {right}, ширина {width}"
             );
         }
+    }
+}
+
+/// Группы колонок с чернилами в строке (по цвету не отличаем): `(первая, последняя)` колонка
+/// каждой группы; группы разделены не менее чем `min_gap` пустыми колонками.
+fn ink_groups(
+    image: &Canvas,
+    top: usize,
+    from: usize,
+    to: usize,
+    fill: theme::Color,
+    min_gap: usize,
+) -> Vec<(usize, usize)> {
+    let mut groups: Vec<(usize, usize)> = Vec::new();
+    for x in from..to {
+        let inked = (top + 4..top + 26).any(|y| {
+            let p = image.pixel(x, y);
+            p != fill && p.a > 0 && {
+                // слабые полутона сглаживания не считаем чернилами
+                let d = |a: u8, b: u8| (a as i32 - b as i32).abs();
+                d(p.r, fill.r).max(d(p.g, fill.g)).max(d(p.b, fill.b)) > 40
+            }
+        });
+        if !inked {
+            continue;
+        }
+        match groups.last_mut() {
+            Some(last) if x - last.1 <= min_gap => last.1 = x,
+            _ => groups.push((x, x)),
+        }
+    }
+    groups
+}
+
+#[test]
+fn gap_between_arrow_and_number_equals_gap_between_number_and_label() {
+    let state = menu_state();
+    let image = tray::menu_preview(&state, None, None, 96);
+    let m = 24usize;
+    // 0 Микрофон, 1 Режим памяти, 3 Язык, 4 Настройки — со стрелкой
+    for row in [0usize, 1, 3, 4] {
+        let top = m + 4 + row * 30;
+        let groups = ink_groups(&image, top, 24 + 4, 24 + 4 + 110, theme::SURFACE, 5);
+        assert!(groups.len() >= 3, "строка {row}: группы {groups:?}");
+        let (arrow, number, text) = (groups[0], groups[1], groups[2]);
+        let arrow_gap = number.0 as i32 - arrow.1 as i32 - 1;
+        let label_gap = text.0 as i32 - number.1 as i32 - 1;
+        assert!(
+            (arrow_gap - label_gap).abs() <= 2,
+            "строка {row}: «стрелка — цифра» {arrow_gap} px, «цифра — название» {label_gap} px"
+        );
     }
 }

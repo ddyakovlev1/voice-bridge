@@ -78,6 +78,12 @@ impl Entry {
     pub fn selectable(&self) -> bool {
         self.kind != Kind::Separator && self.enabled
     }
+
+    /// Пункт-пустышка для проверки раскладки.
+    #[cfg(test)]
+    pub(super) fn item_for_test(label: &str) -> Entry {
+        Entry::item(label, TrayCommand::Exit)
+    }
 }
 
 /// Пункты меню в порядке показа. Подписи — глаголы, на языке интерфейса.
@@ -202,6 +208,94 @@ fn hint_style(dpi: i32) -> TextStyle {
     TextStyle::sans(scale(theme::FONT_SIZE_CAPTION, dpi))
 }
 
+/// Колонка стрелки подменю стоит левее колонки номера (`true`) или правее (`false`).
+/// Порядок колонок слева меняется только этой константой.
+const ARROW_BEFORE_NUMBER: bool = true;
+
+/// Раскладка строки по горизонтали, от левого края строки; одна на `Panel::new` и `Panel::paint`.
+/// Слева направо: `[стрелка] [номер]` (порядок — `ARROW_BEFORE_NUMBER`), текст, подсказка,
+/// справа — колонка галочки. Стрелка и номер стоят так, что видимые зазоры «стрелка — цифра» и
+/// «цифра — название» равны `gap`: у стрелки в сетке 24×24 внутренние поля (путь занимает x 9–15),
+/// у цифры — прижатие вправо, поэтому берутся края чернил, а не границы колонок.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Columns {
+    /// Левый край значка стрелки (его размер — `ICON_SIZE_BUTTON`).
+    arrow_x: i32,
+    /// Левый и правый края видимой стрелки.
+    arrow_ink: (i32, i32),
+    number_x: i32,
+    number_width: i32,
+    /// Ширина одной цифры: левый край однозначного номера — `number_right - digit_width`.
+    digit_width: i32,
+    text_x: i32,
+    /// Сколько места справа занято колонкой галочки с отступами.
+    right_reserved: i32,
+    mark_width: i32,
+    /// Зазор между соседними колонками и между подписью и подсказкой.
+    gap: i32,
+}
+
+impl Columns {
+    fn new(dpi: i32) -> Columns {
+        let s = |v: i32| scale(v, dpi);
+        let icon = s(theme::ICON_SIZE_BUTTON);
+        // путь шеврона `m15 18-6-6 6-6` занимает на сетке 24 только x 9–15
+        let (ink_left, ink_right) = (icon * 9 / 24, icon * 15 / 24);
+        let number_width = s(theme::MENU_NUMBER_COLUMN);
+        let digit_width = measure_text("0", hint_style(dpi)).0;
+        let start = s(theme::SPACE_2);
+        let gap = s(theme::SPACE_2);
+        // у первой буквы названия свой боковой зазор: начало текста сдвигается влево на него,
+        // чтобы видимый зазор «цифра — название» был равен `gap`
+        let label_bearing = s(1);
+        let (arrow_x, number_right, text_x) = if ARROW_BEFORE_NUMBER {
+            // видимая стрелка начинается у отступа строки; однозначный номер — через `gap`
+            let arrow_x = start - ink_left;
+            let number_right = start + (ink_right - ink_left) + gap + digit_width;
+            (arrow_x, number_right, number_right + gap - label_bearing)
+        } else {
+            // номер у отступа строки, за ним стрелка, за ней название
+            let number_right = start + number_width;
+            let arrow_x = number_right + gap - ink_left;
+            (
+                arrow_x,
+                number_right,
+                arrow_x + ink_right + gap - label_bearing,
+            )
+        };
+        Columns {
+            arrow_x,
+            arrow_ink: (arrow_x + ink_left, arrow_x + ink_right),
+            number_x: number_right - number_width,
+            number_width,
+            digit_width,
+            text_x,
+            right_reserved: gap + s(theme::MENU_MARK_COLUMN) + gap,
+            mark_width: s(theme::MENU_MARK_COLUMN),
+            gap,
+        }
+    }
+
+    /// Левый край колонки галочки в строке шириной `row_width`: отступ справа такой же, как слева.
+    fn mark_x(&self, row_width: i32) -> i32 {
+        row_width - self.gap - self.mark_width
+    }
+
+    /// Правый край подсказки (и предел подписи, если подсказки нет).
+    fn hint_right(&self, row_width: i32) -> i32 {
+        row_width - self.right_reserved
+    }
+
+    /// Предел ширины подписи: до подсказки с зазором, а без неё — до колонки галочки.
+    fn label_limit(&self, row_width: i32, hint_width: Option<i32>) -> i32 {
+        let end = match hint_width {
+            Some(w) => self.hint_right(row_width) - w - self.gap,
+            None => self.hint_right(row_width),
+        };
+        (end - self.text_x).max(0)
+    }
+}
+
 impl Panel {
     pub fn new(entries: Vec<Entry>, dpi: i32, max_width: i32) -> Panel {
         let s = |v: i32| scale(v, dpi);
@@ -221,19 +315,8 @@ impl Panel {
             let hint = entry.hint.as_ref().map_or(0, |h| {
                 s(theme::SPACE_6) + measure_text(h, hint_style(dpi)).0
             });
-            let tail = if entry.kind == Kind::Submenu {
-                s(theme::SPACE_6) + s(theme::ICON_SIZE_BUTTON) + s(theme::SPACE_2)
-            } else {
-                s(theme::SPACE_3)
-            };
-            let need = s(theme::SPACE_2)
-                + s(theme::MENU_NUMBER_COLUMN)
-                + s(theme::SPACE_1)
-                + s(theme::MENU_MARK_COLUMN)
-                + s(theme::SPACE_2)
-                + label
-                + hint
-                + tail;
+            let columns = Columns::new(dpi);
+            let need = columns.text_x + label + hint + columns.right_reserved;
             inner = inner.max(need);
         }
         let width = (inner + 2 * pad)
@@ -336,70 +419,67 @@ impl Panel {
                 canvas.fill_round_rect(row, s(theme::RADIUS_SM) as f32, theme::SURFACE_2);
             }
 
+            let columns = Columns::new(self.dpi);
+            let row_width = row.w as i32;
+            // стрелка подменю — слева, смотрит влево
+            if entry.kind == Kind::Submenu {
+                icons::draw(
+                    &mut canvas,
+                    Icon::ChevronLeft,
+                    row.x + columns.arrow_x as f32,
+                    middle - icon / 2.0,
+                    icon,
+                    theme::INK_2,
+                );
+            }
             // номер — по правому краю своей колонки, серым, и у неактивного пункта тоже
-            let number_right =
-                row.x + s(theme::SPACE_2) as f32 + s(theme::MENU_NUMBER_COLUMN) as f32;
             if let Some(number) = self.number(i) {
                 let text = number.to_string();
                 let (w, _) = measure_text(&text, hint_style(self.dpi));
                 canvas.draw_text(
                     &text,
                     hint_style(self.dpi),
-                    number_right - w as f32,
+                    row.x + (columns.number_x + columns.number_width) as f32 - w as f32,
                     middle,
                     None,
                     theme::INK_2,
                 );
             }
-            let mark_x = number_right + s(theme::SPACE_1) as f32;
+            // галочка — у правого края строки
             if entry.checked {
                 icons::draw(
                     &mut canvas,
                     Icon::Check,
-                    mark_x,
+                    row.x + columns.mark_x(row_width) as f32,
                     middle - icon / 2.0,
                     icon,
                     theme::ACCENT,
                 );
             }
-            let text_x = mark_x + s(theme::MENU_MARK_COLUMN) as f32 + s(theme::SPACE_2) as f32;
             let color = if entry.enabled {
                 theme::INK
             } else {
                 theme::INK_2
             };
-            let tail = if entry.kind == Kind::Submenu {
-                s(theme::SPACE_2) + s(theme::ICON_SIZE_BUTTON)
-            } else {
-                s(theme::SPACE_3)
-            };
-            let limit = (row.right() - tail as f32 - text_x) as i32;
+            let hint_width = entry
+                .hint
+                .as_ref()
+                .map(|h| measure_text(h, hint_style(self.dpi)).0);
             canvas.draw_text(
                 &entry.label,
                 label_style(self.dpi),
-                text_x,
+                row.x + columns.text_x as f32,
                 middle,
-                Some(limit),
+                Some(columns.label_limit(row_width, hint_width)),
                 color,
             );
-            if let Some(hint) = &entry.hint {
-                let (w, _) = measure_text(hint, hint_style(self.dpi));
+            if let (Some(hint), Some(w)) = (&entry.hint, hint_width) {
                 canvas.draw_text(
                     hint,
                     hint_style(self.dpi),
-                    row.right() - s(theme::SPACE_3) as f32 - w as f32,
+                    row.x + (columns.hint_right(row_width) - w) as f32,
                     middle,
                     None,
-                    theme::INK_2,
-                );
-            }
-            if entry.kind == Kind::Submenu {
-                icons::draw(
-                    &mut canvas,
-                    Icon::ChevronRight,
-                    row.right() - s(theme::SPACE_2) as f32 - icon,
-                    middle - icon / 2.0,
-                    icon,
                     theme::INK_2,
                 );
             }
@@ -469,15 +549,35 @@ pub fn in_safe_triangle(apex: (i32, i32), sub: (i32, i32, i32, i32), point: (i32
     !(negative && positive)
 }
 
-/// Куда ставить подменю относительно левого верхнего угла корневого меню: `(dx, dy)`.
-pub fn submenu_offset(root: &Panel, row: usize, sub: &Panel) -> (i32, i32) {
-    let overlap = scale(theme::SPACE_1, root.dpi);
-    let (top, _) = root.row(row);
-    let _ = sub;
-    (root.width - overlap, top - scale(theme::SPACE_1, root.dpi))
+/// С какой стороны от корня раскрыто подменю.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubmenuSide {
+    Left,
+    Right,
 }
 
-/// Картинка меню как оно выглядит на экране: корень и, если указано, подменю рядом.
+/// Сторона подменю: слева от корня, если там хватает места в рабочей области монитора
+/// (подменю заходит на корень на `overlap`), иначе справа.
+pub fn submenu_side(root_left: i32, sub_width: i32, work_left: i32, overlap: i32) -> SubmenuSide {
+    if root_left - sub_width + overlap >= work_left {
+        SubmenuSide::Left
+    } else {
+        SubmenuSide::Right
+    }
+}
+
+/// Куда ставить подменю относительно левого верхнего угла корневого меню: `(dx, dy)`.
+pub fn submenu_offset(root: &Panel, row: usize, sub: &Panel, side: SubmenuSide) -> (i32, i32) {
+    let overlap = scale(theme::SPACE_1, root.dpi);
+    let (top, _) = root.row(row);
+    let dx = match side {
+        SubmenuSide::Left => overlap - sub.width,
+        SubmenuSide::Right => root.width - overlap,
+    };
+    (dx, top - scale(theme::SPACE_1, root.dpi))
+}
+
+/// Картинка меню как оно выглядит на экране: корень и, если указано, подменю слева от него.
 pub fn preview(
     state: &MenuState,
     hover_row: Option<usize>,
@@ -493,7 +593,7 @@ pub fn preview(
     let mut sub_canvas = None;
     if let Some(i) = open {
         let sub = Panel::new(root.entries[i].children.clone(), dpi, i32::MAX);
-        let (dx, dy) = submenu_offset(&root, i, &sub);
+        let (dx, dy) = submenu_offset(&root, i, &sub, SubmenuSide::Left);
         // живое подменю открывается с наведением на первом пункте
         let hover = Hover {
             current: sub.entries.iter().position(Entry::selectable),
@@ -501,15 +601,17 @@ pub fn preview(
         };
         sub_canvas = Some((sub.paint(hover), dx, dy));
     }
+    // подменю слева: его левый край — начало картинки, корень сдвинут вправо
+    let shift = sub_canvas.as_ref().map_or(0, |&(_, dx, _)| (-dx).max(0));
     let (w, h) = sub_canvas.as_ref().map_or((0, 0), |(c, dx, dy)| {
-        (c.width as i32 + dx, c.height as i32 + dy)
+        (c.width as i32 + dx + shift, c.height as i32 + dy)
     });
-    let width = (root_canvas.width as i32).max(w) as usize;
+    let width = (root_canvas.width as i32 + shift).max(w) as usize;
     let height = (root_canvas.height as i32).max(h) as usize;
     let mut canvas = Canvas::new(width, height);
-    canvas.draw_canvas(&root_canvas, 0, 0);
+    canvas.draw_canvas(&root_canvas, shift, 0);
     if let Some((sub, dx, dy)) = sub_canvas {
-        canvas.draw_canvas(&sub, dx, dy);
+        canvas.draw_canvas(&sub, dx + shift, dy);
     }
     canvas
 }
@@ -682,5 +784,80 @@ mod tests {
         let left = (0, 0, 80, 200);
         assert!(in_safe_triangle(apex, left, (90, 60)));
         assert!(!in_safe_triangle(apex, left, (150, 60)));
+    }
+
+    #[test]
+    fn submenu_goes_left_when_it_fits_in_work_area_else_right() {
+        // подменю шириной 200 заходит на корень на 4
+        assert_eq!(submenu_side(196, 200, 0, 4), SubmenuSide::Left, "впритык");
+        assert_eq!(submenu_side(500, 200, 0, 4), SubmenuSide::Left);
+        assert_eq!(
+            submenu_side(195, 200, 0, 4),
+            SubmenuSide::Right,
+            "на пиксель не хватает"
+        );
+        assert_eq!(submenu_side(100, 200, 0, 4), SubmenuSide::Right);
+        // рабочая область второго монитора начинается не с нуля
+        assert_eq!(submenu_side(1900, 200, 1920, 4), SubmenuSide::Right);
+        assert_eq!(submenu_side(2200, 200, 1920, 4), SubmenuSide::Left);
+    }
+
+    #[test]
+    fn submenu_offset_puts_it_beside_the_root_row() {
+        let root = Panel::new(entries(&state()), 96, i32::MAX);
+        let sub = Panel::new(root.entries[1].children.clone(), 96, i32::MAX);
+        let (top, _) = root.row(1);
+        assert_eq!(
+            submenu_offset(&root, 1, &sub, SubmenuSide::Left),
+            (4 - sub.width, top - 4)
+        );
+        assert_eq!(
+            submenu_offset(&root, 1, &sub, SubmenuSide::Right),
+            (root.width - 4, top - 4)
+        );
+    }
+
+    #[test]
+    fn row_columns_do_not_overlap_and_label_stops_before_hint_and_mark() {
+        for dpi in [96, 144, 192] {
+            let c = Columns::new(dpi);
+            // стрелка левее цифры, цифра левее текста, галочка правее всего
+            // зазоры «стрелка — цифра» и «цифра — название» равны, считая по чернилам
+            let number_right = c.number_x + c.number_width;
+            assert_eq!(number_right - c.digit_width - c.arrow_ink.1, c.gap, "{dpi}");
+            assert_eq!(c.text_x - number_right, c.gap - scale(1, dpi), "{dpi}");
+            assert!(
+                c.arrow_ink.0 >= c.gap / 2,
+                "стрелка не вылезает за отступ строки"
+            );
+            let row = 400;
+            assert!(c.hint_right(row) <= c.mark_x(row));
+            assert_eq!(c.mark_x(row) + c.mark_width + c.gap, row, "отступ справа");
+            // с подсказкой подпись кончается до неё с зазором, без — до колонки галочки
+            let hint = 90;
+            let with = c.text_x + c.label_limit(row, Some(hint));
+            assert!(with + c.gap + hint <= c.hint_right(row), "{dpi}");
+            let without = c.text_x + c.label_limit(row, None);
+            assert!(without <= c.mark_x(row), "{dpi}");
+            // на очень узкой строке предел не уходит в минус
+            assert_eq!(c.label_limit(10, Some(hint)), 0);
+        }
+    }
+
+    #[test]
+    fn panel_is_wide_enough_for_label_hint_and_mark() {
+        let root = Panel::new(entries(&state()), 96, i32::MAX);
+        let keys = Panel::new(root.entries[4].children.clone(), 96, i32::MAX);
+        let c = Columns::new(96);
+        let row = keys.width - 2 * 4;
+        for entry in &keys.entries {
+            let label = measure_text(&entry.label, label_style(96)).0;
+            let hint = measure_text(entry.hint.as_ref().unwrap(), hint_style(96)).0;
+            assert!(
+                label <= c.label_limit(row, Some(hint)),
+                "{}: подпись усекается при обычной ширине",
+                entry.label
+            );
+        }
     }
 }

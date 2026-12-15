@@ -182,8 +182,41 @@ fn copy_into(target: &mut [u16], text: &str) {
     target[length] = 0;
 }
 
-/// Значок из холста: графитовая плитка и микрофон `glyph` на нужный размер.
-fn make_icon(size: usize, glyph: Color) -> HICON {
+/// Значок трея: свой (`CreateIconIndirect`, освобождается) или общий системный.
+struct IconHandle {
+    handle: HICON,
+    owned: bool,
+}
+
+impl IconHandle {
+    /// Значок из холста; не удалось создать — общий значок приложения системы.
+    fn new(size: usize, glyph: Color) -> IconHandle {
+        match make_icon(size, glyph) {
+            Some(handle) => IconHandle {
+                handle,
+                owned: true,
+            },
+            None => IconHandle {
+                // SAFETY: общий системный значок, освобождать его не нужно.
+                handle: unsafe { LoadIconW(null_mut(), IDI_APPLICATION) },
+                owned: false,
+            },
+        }
+    }
+}
+
+impl Drop for IconHandle {
+    fn drop(&mut self) {
+        if self.owned {
+            // SAFETY: значок создан `CreateIconIndirect` и больше не используется.
+            unsafe { DestroyIcon(self.handle) };
+        }
+    }
+}
+
+/// Значок из холста: графитовая плитка и микрофон `glyph` на нужный размер. `None`, если
+/// система не создала битовые карты или сам значок; созданные при этом объекты освобождены.
+fn make_icon(size: usize, glyph: Color) -> Option<HICON> {
     let canvas = icons::app_icon(size, glyph);
     // SAFETY: буфер DIB имеет size*size пикселей; объекты GDI освобождаются здесь же.
     unsafe {
@@ -195,23 +228,32 @@ fn make_icon(size: usize, glyph: Color) -> HICON {
         info.bmiHeader.biBitCount = 32;
         let mut bits = null_mut();
         let image = CreateDIBSection(null_mut(), &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
-        if image.is_null() {
-            return LoadIconW(null_mut(), IDI_APPLICATION);
+        if image.is_null() || bits.is_null() {
+            if !image.is_null() {
+                DeleteObject(image);
+            }
+            return None;
         }
         std::ptr::copy_nonoverlapping(canvas.pixels.as_ptr(), bits.cast::<u32>(), size * size);
         let zeros = vec![0u8; size * size.div_ceil(16) * 2];
         let mask = CreateBitmap(size as i32, size as i32, 1, 1, zeros.as_ptr().cast());
-        let icon_info = ICONINFO {
-            fIcon: 1,
-            xHotspot: 0,
-            yHotspot: 0,
-            hbmMask: mask,
-            hbmColor: image,
+        let icon = if mask.is_null() {
+            null_mut()
+        } else {
+            let icon_info = ICONINFO {
+                fIcon: 1,
+                xHotspot: 0,
+                yHotspot: 0,
+                hbmMask: mask,
+                hbmColor: image,
+            };
+            CreateIconIndirect(&icon_info)
         };
-        let icon = CreateIconIndirect(&icon_info);
         DeleteObject(image);
-        DeleteObject(mask);
-        icon
+        if !mask.is_null() {
+            DeleteObject(mask);
+        }
+        (!icon.is_null()).then_some(icon)
     }
 }
 
@@ -241,8 +283,8 @@ pub fn menu_preview(
 
 pub struct Tray {
     window: HWND,
-    normal: HICON,
-    broken: HICON,
+    normal: IconHandle,
+    broken: IconHandle,
     error: bool,
 }
 
@@ -252,8 +294,8 @@ impl Tray {
         let size = icon_size_for_dpi(unsafe { GetDpiForSystem() });
         let tray = Tray {
             window,
-            normal: make_icon(size, theme::ACCENT),
-            broken: make_icon(size, theme::DANGER),
+            normal: IconHandle::new(size, theme::ACCENT),
+            broken: IconHandle::new(size, theme::DANGER),
             error: false,
         };
         tray.add();
@@ -274,7 +316,11 @@ impl Tray {
         // с версией 4 подсказка без NIF_SHOWTIP не показывается
         data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
         data.uCallbackMessage = WM_TRAY;
-        data.hIcon = if self.error { self.broken } else { self.normal };
+        data.hIcon = if self.error {
+            self.broken.handle
+        } else {
+            self.normal.handle
+        };
         let tip = if self.error {
             tr("Voice Bridge — ошибка", "Voice Bridge — error")
         } else {
@@ -362,6 +408,17 @@ pub fn close_open_menu() {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn tray_icons_are_created_at_every_size_and_released_on_drop() {
+        for size in ICON_SIZES {
+            let icon = make_icon(size, theme::ACCENT).expect("значок создан");
+            // SAFETY: значок только что создан и больше не нужен.
+            assert_ne!(unsafe { DestroyIcon(icon) }, 0, "размер {size}");
+        }
+        let handle = IconHandle::new(16, theme::DANGER);
+        assert!(handle.owned && !handle.handle.is_null());
+    }
 
     #[test]
     fn settings_keep_menu_open_and_key_capture_or_exit_close_it() {
