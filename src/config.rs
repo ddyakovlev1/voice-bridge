@@ -74,7 +74,7 @@ impl Settings {
             return Settings::default();
         };
         let text = text.trim_start_matches('\u{feff}');
-        let mut settings: Settings = serde_json::from_str(text).unwrap_or_default();
+        let mut settings = Settings::parse(text);
         if settings.hotkey.0.is_empty() {
             settings.hotkey = Settings::default().hotkey;
         }
@@ -85,6 +85,32 @@ impl Settings {
         {
             settings.menu_hotkey = None;
         }
+        settings
+    }
+
+    /// Поля разбираются по одному: неверное остаётся по умолчанию, остальные читаются.
+    fn parse(text: &str) -> Settings {
+        let mut settings = Settings::default();
+        let Ok(serde_json::Value::Object(fields)) = serde_json::from_str(text) else {
+            return settings;
+        };
+        fn field<T: serde::de::DeserializeOwned>(
+            fields: &serde_json::Map<String, serde_json::Value>,
+            name: &str,
+            target: &mut T,
+        ) {
+            if let Some(value) = fields
+                .get(name)
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+            {
+                *target = value;
+            }
+        }
+        field(&fields, "hotkey", &mut settings.hotkey);
+        field(&fields, "memory_mode", &mut settings.memory_mode);
+        field(&fields, "microphone", &mut settings.microphone);
+        field(&fields, "language", &mut settings.language);
+        field(&fields, "menu_hotkey", &mut settings.menu_hotkey);
         settings
     }
 

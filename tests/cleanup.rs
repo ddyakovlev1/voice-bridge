@@ -193,3 +193,22 @@ fn next_dictation_does_not_stick_to_the_previous_one() {
     assert_eq!(for_insertion("без точки"), "без точки ");
     assert_eq!(for_insertion(""), "");
 }
+
+#[test]
+fn comma_of_a_list_survives_a_removed_filler() {
+    check(&[
+        ("Яблоки, груши, э-э сливы.", "Яблоки, груши, сливы."),
+        ("Яблоки, груши, э-э, сливы.", "Яблоки, груши, сливы."),
+    ]);
+}
+
+#[test]
+fn mm_after_a_comma_is_a_filler_not_a_unit() {
+    let cleaned = clean("пять, мм, или шесть");
+    assert!(!cleaned.contains("мм"), "{cleaned:?}");
+    assert!(
+        cleaned.contains("пять") && cleaned.contains("шесть"),
+        "{cleaned:?}"
+    );
+    check(&[("Длина 5 мм.", "Длина 5 мм.")]);
+}

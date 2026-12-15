@@ -3,6 +3,9 @@
 
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
 
 use windows_sys::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
@@ -124,8 +127,30 @@ fn shell_in_front() -> bool {
     )
 }
 
+/// Сколько ждём ответа UI Automation, прежде чем решить «печатаем».
+const PROBE_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// Выполняет `probe` в отдельной нити; не дождались за `timeout` — `on_timeout`.
+/// Зависшая нить остаётся доживать своё, рабочая нить не стоит.
+fn run_with_timeout<T: Send + 'static>(
+    timeout: Duration,
+    on_timeout: T,
+    probe: impl FnOnce() -> T + Send + 'static,
+) -> T {
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        let _ = sender.send(probe());
+    });
+    receiver.recv_timeout(timeout).unwrap_or(on_timeout)
+}
+
 /// Звать не из нити, которая крутит окна программы: ответ может идти от них же.
+/// Окно не ответило за секунду — считаем, что печатать можно.
 pub fn has_text_target() -> bool {
+    run_with_timeout(PROBE_TIMEOUT, true, probe_text_target)
+}
+
+fn probe_text_target() -> bool {
     // SAFETY: запуск и остановка COM парные; все объекты умирают внутри `focused`.
     let (control, read_only) = unsafe {
         let started = CoInitializeEx(null(), COINIT_MULTITHREADED as u32);
@@ -136,4 +161,24 @@ pub fn has_text_target() -> bool {
         answer
     };
     accepts_text(shell_in_front(), control, read_only)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hung_probe_gives_the_fallback_without_waiting_for_it() {
+        let started = std::time::Instant::now();
+        let answer = run_with_timeout(Duration::from_millis(50), "fallback", || {
+            thread::sleep(Duration::from_secs(5));
+            "late"
+        });
+        assert_eq!(answer, "fallback");
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert_eq!(
+            run_with_timeout(Duration::from_secs(1), "fallback", || "fast"),
+            "fast"
+        );
+    }
 }

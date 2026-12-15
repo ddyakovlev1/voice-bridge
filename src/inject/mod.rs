@@ -22,7 +22,7 @@ use windows_sys::Win32::System::Threading::{
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, GetForegroundWindow, GetSystemMetrics,
-    GetWindowThreadProcessId, HWND_MESSAGE, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+    GetWindowThreadProcessId, HWND_MESSAGE, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_SWAPBUTTON,
     SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
 };
 
@@ -168,15 +168,27 @@ pub(crate) fn mask() {
     ]);
 }
 
+/// VK физической кнопки: `GetAsyncKeyState` смотрит на железо, а при `SM_SWAPBUTTON`
+/// логическая левая — это физическая правая.
+fn physical_button_vk(button: MouseButton, swapped: bool) -> i32 {
+    match (button, swapped) {
+        (MouseButton::Left, false) | (MouseButton::Right, true) => 1,
+        (MouseButton::Right, false) | (MouseButton::Left, true) => 2,
+        (MouseButton::Middle, _) => 4,
+        (MouseButton::X1, _) => 5,
+        (MouseButton::X2, _) => 6,
+    }
+}
+
 /// Держит ли пользователь клавишу или кнопку (скрытые хуком система не видит).
 pub fn is_down(input: Input) -> bool {
     let vk = match input {
         Input::Key(vk) => i32::from(vk),
-        Input::Mouse(MouseButton::Left) => 1,
-        Input::Mouse(MouseButton::Right) => 2,
-        Input::Mouse(MouseButton::Middle) => 4,
-        Input::Mouse(MouseButton::X1) => 5,
-        Input::Mouse(MouseButton::X2) => 6,
+        Input::Mouse(button) => {
+            // SAFETY: вызов без указателей.
+            let swapped = unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0;
+            physical_button_vk(button, swapped)
+        }
         Input::WheelUp | Input::WheelDown => return false,
     };
     // SAFETY: вызов без указателей.
@@ -228,17 +240,37 @@ fn foreground_is_elevated() -> bool {
     }
 }
 
-/// Печатает текст в активное поле, не трогая буфер обмена.
-pub fn type_text(text: &str) -> Result<(), InjectError> {
-    if foreground_is_elevated() {
-        return Err(InjectError::Elevated);
-    }
+/// Единицы UTF-16 для печати пачками: без `\r`, пачка не кончается на половине суррогатной пары.
+fn input_batches(text: &str) -> Vec<Vec<u16>> {
     // вне BMP получается суррогатная пара — две единицы подряд
     let units: Vec<u16> = text
         .encode_utf16()
         .filter(|&u| u != u16::from(b'\r'))
         .collect();
-    for batch in units.chunks(UNITS_PER_BATCH) {
+    let mut batches = Vec::new();
+    let mut start = 0;
+    while start < units.len() {
+        let mut end = (start + UNITS_PER_BATCH).min(units.len());
+        if end < units.len() && (0xD800..0xDC00).contains(&units[end - 1]) {
+            end += 1;
+        }
+        batches.push(units[start..end].to_vec());
+        start = end;
+    }
+    batches
+}
+
+/// Текст для буфера обмена: переводы строк виндовые.
+fn clipboard_text(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\n', "\r\n")
+}
+
+/// Печатает текст в активное поле, не трогая буфер обмена.
+pub fn type_text(text: &str) -> Result<(), InjectError> {
+    if foreground_is_elevated() {
+        return Err(InjectError::Elevated);
+    }
+    for batch in input_batches(text) {
         let inputs: Vec<INPUT> = batch
             .iter()
             .flat_map(|&unit| {
@@ -261,7 +293,7 @@ pub fn type_text(text: &str) -> Result<(), InjectError> {
 }
 
 pub fn copy_to_clipboard(text: &str) -> io::Result<()> {
-    let units: Vec<u16> = text.encode_utf16().chain([0]).collect();
+    let units: Vec<u16> = clipboard_text(text).encode_utf16().chain([0]).collect();
     let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
     // SAFETY: строки с нулём на конце; память передаётся буферу обмена только при успехе.
     unsafe {
@@ -318,5 +350,38 @@ pub fn copy_to_clipboard(text: &str) -> io::Result<()> {
         })();
         DestroyWindow(owner);
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn batches_never_split_a_surrogate_pair() {
+        // эмодзи («😀» — две единицы) ровно на границе пачки
+        let text = format!("{}😀{}", "a".repeat(UNITS_PER_BATCH - 1), "b".repeat(10));
+        let batches = input_batches(&text);
+        assert!(batches.len() >= 2);
+        for batch in &batches {
+            assert_ne!(batch.last().map(|u| u & 0xFC00), Some(0xD800), "{batch:?}");
+            assert_ne!(batch.first().map(|u| u & 0xFC00), Some(0xDC00), "{batch:?}");
+        }
+        let joined: Vec<u16> = batches.concat();
+        assert_eq!(String::from_utf16(&joined).unwrap(), text);
+    }
+
+    #[test]
+    fn clipboard_gets_windows_line_breaks() {
+        assert_eq!(clipboard_text("a\nb"), "a\r\nb");
+        assert_eq!(clipboard_text("a\r\nb"), "a\r\nb");
+    }
+
+    #[test]
+    fn swapped_buttons_query_the_other_physical_button() {
+        assert_eq!(physical_button_vk(MouseButton::Left, false), 1);
+        assert_eq!(physical_button_vk(MouseButton::Left, true), 2);
+        assert_eq!(physical_button_vk(MouseButton::Right, true), 1);
+        assert_eq!(physical_button_vk(MouseButton::Middle, true), 4);
     }
 }

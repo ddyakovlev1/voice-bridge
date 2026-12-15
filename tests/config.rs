@@ -103,3 +103,17 @@ fn old_settings_without_menu_key_read_as_not_set() {
     fs::write(&path, r#"{"menu_hotkey":[]}"#).unwrap();
     assert_eq!(Settings::load(&path).menu_hotkey, None);
 }
+
+#[test]
+fn one_bad_field_does_not_reset_the_others() {
+    let path = temp_file("one-bad-field");
+    fs::write(
+        &path,
+        r#"{"hotkey":[{"key":163}],"memory_mode":"nonsense","microphone":"Mic","language":"en"}"#,
+    )
+    .unwrap();
+    let loaded = Settings::load(&path);
+    assert_eq!(loaded.memory_mode, MemoryMode::KeepLoaded);
+    assert_eq!(loaded.microphone.as_deref(), Some("Mic"));
+    assert_eq!(loaded.language, Language::En);
+}

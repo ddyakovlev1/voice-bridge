@@ -196,6 +196,11 @@ fn needs_comma(kept: &[Token], rest: &[Token]) -> bool {
 /// Чинит знаки вокруг вырезанного: `removed_trail` — то, что стояло после него.
 fn repair_punctuation(kept: &mut [Token], removed_trail: &str, rest: &[Token]) {
     let comma_needed = needs_comma(kept, rest);
+    // перед предыдущим словом тоже запятая — перечисление: «Яблоки, груши, э-э сливы»
+    let in_list = kept
+        .len()
+        .checked_sub(2)
+        .is_some_and(|i| kept[i].trail.ends_with(','));
     let Some(previous) = kept.last_mut() else {
         return;
     };
@@ -212,7 +217,7 @@ fn repair_punctuation(kept: &mut [Token], removed_trail: &str, rest: &[Token]) {
         return;
     }
     if previous.trail.ends_with(',') {
-        if !comma_needed {
+        if !comma_needed && !in_list {
             previous.trail.pop();
         }
     } else if removed_trail.contains(',') && comma_needed && !previous.has_break() {
@@ -247,8 +252,11 @@ fn remove_fillers(tokens: Vec<Token>) -> Vec<Token> {
         let rest = &tokens[i..];
         // одиночное «м» — тоже заминка, но после числа это метры
         let after_number = kept.last().is_some_and(|t| is_number(&t.key()));
-        let unit = matches!(rest[0].key().as_str(), "м" | "мм") && after_number;
-        let lone_m = rest[0].key() == "м" && !after_number;
+        // единица — если у числа нет знака после: «пять, мм, или» — заминка
+        let unit = matches!(rest[0].key().as_str(), "м" | "мм")
+            && after_number
+            && kept.last().is_some_and(|t| t.trail.is_empty());
+        let lone_m = rest[0].key() == "м" && !(after_number && unit);
         let always = if unit {
             None
         } else if lone_m || is_hesitation(&rest[0].key()) {
