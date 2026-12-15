@@ -88,6 +88,8 @@ struct App {
     model_ready: Arc<AtomicBool>,
     /// Сколько записей начато: печатающая нить по нему узнаёт, что говорят дальше.
     recordings: Arc<AtomicUsize>,
+    /// Идёт ли запись прямо сейчас (для печатающей нити).
+    recording_now: Arc<AtomicBool>,
     recording: Option<Recording>,
     /// Записи, отданные на распознавание и ещё не обработанные.
     pending: usize,
@@ -163,6 +165,7 @@ impl App {
             Ok(recorder) => {
                 let fell_back = recorder.fell_back();
                 self.recordings.fetch_add(1, Ordering::Relaxed);
+                self.recording_now.store(true, Ordering::Relaxed);
                 self.recording = Some(Recording {
                     recorder,
                     started: Instant::now(),
@@ -210,6 +213,7 @@ impl App {
     fn end_recording(&mut self) -> Option<Recording> {
         self.kill_timer(TIMER_LEVEL);
         self.kill_timer(TIMER_LIMIT);
+        self.recording_now.store(false, Ordering::Relaxed);
         self.recording.take()
     }
 
@@ -728,11 +732,13 @@ pub fn run() -> ExitCode {
     let model_ready = Arc::new(AtomicBool::new(false));
     let (jobs, inbox) = mpsc::channel();
     let recordings = Arc::new(AtomicUsize::new(0));
+    let recording_now = Arc::new(AtomicBool::new(false));
     let worker = Worker {
         home,
         mode: settings.memory_mode,
         ready: model_ready.clone(),
         recordings: recordings.clone(),
+        recording_now: recording_now.clone(),
     };
     thread::spawn(move || {
         worker.run(inbox, move |report| {
@@ -758,6 +764,7 @@ pub fn run() -> ExitCode {
         events,
         model_ready,
         recordings,
+        recording_now,
         recording: None,
         pending: 0,
         capturing: None,

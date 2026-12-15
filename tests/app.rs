@@ -3,8 +3,8 @@
 use std::time::Duration;
 
 use voice_bridge::app::policy::{
-    Deferred, RELEASE_TIMEOUT, RepeatedError, Wait, catch_panic, is_hotkey_part, release_wait,
-    watched_inputs,
+    Deferred, RELEASE_TIMEOUT, RepeatedError, Wait, catch_panic, extends_timeout, is_hotkey_part,
+    release_wait, watched_inputs,
 };
 use voice_bridge::audio::{level_of, smooth_level};
 use voice_bridge::hotkey::Input;
@@ -56,6 +56,26 @@ fn hotkey_modifiers_held_for_a_new_recording_are_not_a_timeout() {
         "общий VK Ctrl — та же клавиша"
     );
     assert!(!is_hotkey_part(&[RCTRL], SHIFT));
+}
+
+#[test]
+fn timeout_is_extended_only_while_the_second_recording_runs() {
+    let down = |_| false;
+    assert!(extends_timeout(&[RCTRL], &[RCTRL, CTRL], true, down));
+    assert!(
+        !extends_timeout(&[RCTRL], &[RCTRL, CTRL], false, down),
+        "вторая запись уже кончилась: обычные 30 с"
+    );
+}
+
+#[test]
+fn timeout_is_not_extended_by_a_foreign_modifier_or_the_other_ctrl_side() {
+    // зажат правый Ctrl (общий VK 0x11 виден), а клавиша диктовки — левый
+    let right_down = |input| input == RCTRL;
+    assert!(!extends_timeout(&[LCTRL, F9], &[CTRL], true, right_down));
+    assert!(extends_timeout(&[LCTRL, F9], &[CTRL], true, |i| i == LCTRL));
+    assert!(extends_timeout(&[CTRL, F9], &[CTRL], true, right_down));
+    assert!(!extends_timeout(&[RCTRL], &[RCTRL, SHIFT], true, |_| false));
 }
 
 #[test]

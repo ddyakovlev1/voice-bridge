@@ -36,6 +36,37 @@ pub fn is_hotkey_part(hotkey: &[Input], input: Input) -> bool {
         .any(|&part| part == input || same_modifier(part, input) || same_modifier(input, part))
 }
 
+/// Сбрасывать ли таймер ухода в буфер: только пока вторая запись идёт сейчас и зажато лишь то,
+/// что принадлежит её клавише. Общий VK (Ctrl) засчитывается, если он в клавише сам или в ней
+/// есть его сторона и противоположная не зажата: чужой правый Ctrl таймер не продлевает.
+pub fn extends_timeout(
+    hotkey: &[Input],
+    held: &[Input],
+    recording_now: bool,
+    is_down: impl Fn(Input) -> bool,
+) -> bool {
+    recording_now
+        && held.iter().all(|&input| {
+            let Input::Key(vk) = input else {
+                return hotkey.contains(&input);
+            };
+            let sides: &[u16] = match vk {
+                0x10 => &[0xA0, 0xA1],
+                0x11 => &[0xA2, 0xA3],
+                0x12 => &[0xA4, 0xA5],
+                _ => return hotkey.contains(&input),
+            };
+            hotkey.contains(&input)
+                || sides.iter().any(|&side| {
+                    hotkey.contains(&Input::Key(side))
+                        && sides
+                            .iter()
+                            .filter(|&&other| other != side)
+                            .all(|&other| !is_down(Input::Key(other)))
+                })
+        })
+}
+
 /// Общий VK модификатора (Ctrl) и его левая или правая половина — одна и та же клавиша.
 fn same_modifier(part: Input, generic: Input) -> bool {
     let (Input::Key(part), Input::Key(generic)) = (part, generic) else {

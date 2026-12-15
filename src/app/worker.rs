@@ -43,6 +43,8 @@ pub(super) struct Worker {
     pub ready: Arc<AtomicBool>,
     /// Сколько записей начато с запуска.
     pub recordings: Arc<AtomicUsize>,
+    /// Идёт ли запись прямо сейчас.
+    pub recording_now: Arc<AtomicBool>,
 }
 
 impl Worker {
@@ -99,7 +101,13 @@ impl Worker {
                     let outcome = policy::catch_panic(|| match self.load(&mut engine, &report) {
                         Err(error) => Some(error.to_string()),
                         Ok(()) => engine.as_mut().and_then(|engine| {
-                            deliver(engine, &samples, &hotkey, &self.recordings, recordings)
+                            deliver(
+                                engine,
+                                &samples,
+                                &hotkey,
+                                (&self.recordings, &self.recording_now),
+                                recordings,
+                            )
                         }),
                     });
                     let message = outcome.unwrap_or_else(|_| {
@@ -116,7 +124,11 @@ impl Worker {
 }
 
 /// Ждёт, пока отпустят клавиши сочетания и модификаторы: иначе буквы станут командами.
-fn wait_release(hotkey: &[Input], recordings: &AtomicUsize, at_stop: usize) -> bool {
+fn wait_release(
+    hotkey: &[Input],
+    (recordings, recording_now): (&AtomicUsize, &AtomicBool),
+    at_stop: usize,
+) -> bool {
     let mut started = Instant::now();
     loop {
         // каждый раз заново: вторую запись могли начать, пока ждём
@@ -125,12 +137,10 @@ fn wait_release(hotkey: &[Input], recordings: &AtomicUsize, at_stop: usize) -> b
             .into_iter()
             .filter(|&input| inject::is_down(input))
             .collect();
-        // зажата только клавиша второй записи: текст ждёт без ухода в буфер, пока её не отпустят
-        if new_recording
-            && held
-                .iter()
-                .all(|&input| policy::is_hotkey_part(hotkey, input))
-        {
+        // вторая запись идёт сейчас и зажата только её клавиша: ждём без ухода в буфер;
+        // кончилась запись или залип посторонний модификатор — отсчёт 30 с как обычно
+        let second_recording_now = new_recording && recording_now.load(Ordering::Relaxed);
+        if policy::extends_timeout(hotkey, &held, second_recording_now, inject::is_down) {
             started = Instant::now();
         }
         match policy::release_wait(!held.is_empty(), started.elapsed()) {
@@ -146,7 +156,7 @@ fn deliver(
     engine: &mut Engine,
     samples: &[f32],
     hotkey: &[Input],
-    recordings: &AtomicUsize,
+    recordings: (&AtomicUsize, &AtomicBool),
     at_stop: usize,
 ) -> Option<String> {
     let text = match engine.transcribe(samples) {
