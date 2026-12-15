@@ -15,8 +15,9 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ddyakovlev1/voice-bridge/releases/latest"><b>Download for Windows</b></a> ·
+  <a href="#windows"><b>Windows</b></a> ·
   <a href="#android"><b>Android</b></a> ·
+  <a href="https://github.com/ddyakovlev1/voice-bridge/releases/latest">Download for Windows</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="#features">Features</a> ·
   <a href="#privacy">Privacy</a> ·
@@ -30,6 +31,8 @@ There is also an [Android app](#android): a floating button over the text field,
 > **Languages:** Voice Bridge recognizes **Russian and English** speech, and its interface is available in both. The removal of filler words works for Russian. The interface starts in Russian: open the tray menu and choose **Язык (Language) → English**.
 
 Your voice is never sent anywhere. The app itself contains no network code: you need the internet only once, to download the model and ONNX Runtime.
+
+# Windows
 
 ## What it looks like
 
@@ -127,20 +130,6 @@ Get-Content out.txt
 
 `--transcribe` reads a WAV file (16 kHz mono, other formats are converted), runs the same recognition and cleanup and prints the text to stdout. The GUI app has no console, so the output must be redirected.
 
-## Android
-
-The same dictation on a phone: put the cursor in a field of any app and a rounded-square button appears next to it. Hold it and speak (volume bars run on the button), release — a circle spins, then a checkmark appears; tap it and the text lands at the cursor. Recognition runs on the phone, offline (the app has no network permission), with the same GigaAM-v4 model.
-
-**Install**
-
-1. Download `voice-bridge-android-1.0.3.apk` from the [Android release page](https://github.com/ddyakovlev1/voice-bridge/releases/tag/android-v1.0.3) and open the file on the phone. Android 8 or newer, 64-bit phone. If the system asks, allow installing from that source.
-2. Open Voice Bridge. The screen shows two steps:
-   - **Microphone** — tap "Turn on" and allow audio recording.
-   - **Accessibility service** — tap "Turn on", pick "Voice Bridge" in the list and switch it on. This is how the button is drawn over other apps and the text is inserted into fields. On Android 13 and newer, if the switch is grey: Settings → Apps → Voice Bridge → ⋮ menu → "Allow restricted settings", then try again.
-3. Put the cursor in a field (the "Try it" field on the settings screen works too) and the button appears. Drag it anywhere; it remembers the place.
-
-**Settings:** insert mode (with a checkmark by default, or direct), interface language, unloading the model from memory after 10 idle minutes, vibration on press (off by default: a firm "click" on touch and a light "tick" on release). Recording starts the instant you touch the button, and waves spread around it in time with your voice; if you start dragging right away, the button simply moves. There is no button in password fields. Moving your finger far from the button while recording cancels it. If a field refuses the insert, the text is copied to the clipboard. To build the APK yourself: `powershell -ExecutionPolicy Bypass -File build-android.ps1` (after `setup.ps1`); the result is `dist\voice-bridge.apk`.
-
 ## How it works
 
 1. A **hook** catches the keyboard and mouse and does only light work in the callback.
@@ -200,6 +189,39 @@ cargo test
 - **Removed hook.** If Windows removes the hook on timeout, or the screen locks during recording, the key may stay silent until the app is restarted.
 - **Left, right or middle button and typing keys.** As a hotkey they start recording after a short hold, otherwise the app would eat normal clicks, dragging and typing. Side mouse buttons start at once.
 - **Unsigned exe.** SmartScreen may warn on the first run.
+
+# Android
+
+The same dictation on a phone: put the cursor in a field of any app and a rounded-square button appears next to it. Hold it and speak (volume bars run on the button), release — a circle spins, then a checkmark appears; tap it and the text lands at the cursor. Recognition runs on the phone, offline (the app has no network permission), with the same GigaAM-v4 model. The Android app has its own version numbers.
+
+## What it looks like
+
+| Settings | Button over a field | Recording | Ready to insert |
+|:---:|:---:|:---:|:---:|
+| <img src="docs/assets/android-settings-en.png" alt="Voice Bridge settings screen" width="190"> | <img src="docs/assets/android-button-idle.png" alt="Dictation button over a text field" width="190"> | <img src="docs/assets/android-button-recording.png" alt="Recording: volume bars and waves" width="190"> | <img src="docs/assets/android-button-confirm-en.png" alt="Recognized text and checkmark" width="190"> |
+| Two permission steps, insert mode, language, memory and vibration | Microphone on the button when a field is focused | Orange frame, volume bars and waves around the button | Text recognized: tap the checkmark to insert |
+
+## Install
+
+1. Download `voice-bridge-android-1.0.3.apk` from the [Android release page](https://github.com/ddyakovlev1/voice-bridge/releases/tag/android-v1.0.3) and open the file on the phone. Android 8 or newer, 64-bit phone. If the system asks, allow installing from that source.
+2. Open Voice Bridge. The screen shows two steps:
+   - **Microphone** — tap "Turn on" and allow audio recording.
+   - **Accessibility service** — tap "Turn on", pick "Voice Bridge" in the list and switch it on. This is how the button is drawn over other apps and the text is inserted into fields. On Android 13 and newer, if the switch is grey: Settings → Apps → Voice Bridge → ⋮ menu → "Allow restricted settings", then try again.
+3. Put the cursor in a field (the "Try it" field on the settings screen works too) and the button appears. Drag it anywhere; it remembers the place.
+
+## Using and settings
+
+- **Recording starts on touch.** Recording starts the instant you touch the button, and waves spread around it in time with your voice; if you start dragging right away, the button simply moves. Moving your finger far from the button while recording cancels it.
+- **Checkmark or direct.** By default a checkmark appears after recognition: tap it to insert; without a tap it resets after 10 seconds or when you leave the field. In settings you can switch to "Direct" to insert right away. On the checkmark a tap inserts and holding for 300 ms starts a new recording.
+- **Offline.** The app has no network permission; the GigaAM-v4 model ships inside the APK and runs on the phone.
+- **Settings:** insert mode (with a checkmark by default, or direct), interface language, unloading the model from memory after 10 idle minutes, vibration on press (off by default: a firm "click" on touch and a light "tick" on release).
+- **Password fields and clipboard.** There is no button in password fields. If a field refuses the insert, the text is copied to the clipboard.
+
+## Building the APK
+
+To build the APK yourself: `powershell -ExecutionPolicy Bypass -File build-android.ps1` (after `setup.ps1`); the result is `dist\voice-bridge.apk`. The Android sources live in `android/`, with JVM tests there too: `cd android; .\gradlew.bat test`.
+
+---
 
 ## License
 
