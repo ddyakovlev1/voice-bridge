@@ -3,7 +3,8 @@
 use std::time::Duration;
 
 use voice_bridge::app::policy::{
-    Deferred, RELEASE_TIMEOUT, RepeatedError, Wait, catch_panic, release_wait, watched_inputs,
+    Deferred, RELEASE_TIMEOUT, RepeatedError, Wait, catch_panic, is_hotkey_part, release_wait,
+    watched_inputs,
 };
 use voice_bridge::audio::{level_of, smooth_level};
 use voice_bridge::hotkey::Input;
@@ -11,6 +12,7 @@ use voice_bridge::overlay::{OverlayState, fresh_levels};
 
 const F9: Input = Input::Key(0x78);
 const LCTRL: Input = Input::Key(0xA2);
+const RCTRL: Input = Input::Key(0xA3);
 /// Общие VK: так модификаторы опрашивает печатающая нить.
 const CTRL: Input = Input::Key(0x11);
 const SHIFT: Input = Input::Key(0x10);
@@ -29,11 +31,31 @@ fn text_waits_for_the_hotkey_and_modifiers_after_a_single_recording() {
 fn text_does_not_wait_for_the_hotkey_held_for_the_next_recording() {
     let watched = watched_inputs(&[LCTRL, F9], true);
     assert!(!watched.contains(&F9), "F9 зажата для новой записи");
-    assert!(!watched.contains(&LCTRL), "Ctrl — часть клавиши диктовки");
+    assert!(
+        watched.contains(&LCTRL) && watched.contains(&CTRL),
+        "модификатор клавиши диктовки ждём: иначе Enter уйдёт как Ctrl+Enter"
+    );
     assert!(
         watched.contains(&SHIFT),
         "посторонний модификатор по-прежнему ждём"
     );
+}
+
+#[test]
+fn text_waits_for_the_right_ctrl_held_for_the_next_recording() {
+    let watched = watched_inputs(&[RCTRL], true);
+    assert!(watched.contains(&RCTRL));
+    assert!(watched.contains(&CTRL));
+}
+
+#[test]
+fn hotkey_modifiers_held_for_a_new_recording_are_not_a_timeout() {
+    assert!(is_hotkey_part(&[RCTRL], RCTRL));
+    assert!(
+        is_hotkey_part(&[RCTRL], CTRL),
+        "общий VK Ctrl — та же клавиша"
+    );
+    assert!(!is_hotkey_part(&[RCTRL], SHIFT));
 }
 
 #[test]

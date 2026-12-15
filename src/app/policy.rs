@@ -12,22 +12,28 @@ pub const RELEASE_TIMEOUT: Duration = Duration::from_secs(30);
 /// Модификаторы: пока они зажаты, буквы станут командами.
 const MODIFIERS: [u16; 5] = [0x10, 0x11, 0x12, 0x5B, 0x5C];
 
-/// Что ждать перед печатью текста. Если пользователь уже начал следующую запись, клавиша
-/// диктовки зажата законно и её отпускания не ждём — только посторонних модификаторов.
+/// Что ждать перед печатью текста. Модификаторы ждём всегда, в том числе входящие в клавишу
+/// диктовки: пока Ctrl зажат, перевод строки уйдёт как Ctrl+Enter, а буквы станут командами.
+/// Если пользователь уже начал следующую запись, не ждём лишь остальных частей клавиши
+/// (не модификаторов): они зажаты законно.
 pub fn watched_inputs(hotkey: &[Input], new_recording: bool) -> Vec<Input> {
-    let modifiers = MODIFIERS.map(Input::Key);
-    let mut watched: Vec<Input> = if new_recording {
-        Vec::new()
-    } else {
-        hotkey.to_vec()
-    };
-    for modifier in modifiers {
-        let is_hotkey_part = hotkey.iter().any(|&part| same_modifier(part, modifier));
-        if !(new_recording && is_hotkey_part) && !watched.contains(&modifier) {
-            watched.push(modifier);
+    let mut watched: Vec<Input> = MODIFIERS.map(Input::Key).to_vec();
+    for &part in hotkey {
+        let is_modifier = watched
+            .iter()
+            .any(|&modifier| same_modifier(part, modifier));
+        if (!new_recording || is_modifier) && !watched.contains(&part) {
+            watched.push(part);
         }
     }
     watched
+}
+
+/// Вход принадлежит клавише диктовки (сама часть или общий VK её модификатора).
+pub fn is_hotkey_part(hotkey: &[Input], input: Input) -> bool {
+    hotkey
+        .iter()
+        .any(|&part| part == input || same_modifier(part, input) || same_modifier(input, part))
 }
 
 /// Общий VK модификатора (Ctrl) и его левая или правая половина — одна и та же клавиша.

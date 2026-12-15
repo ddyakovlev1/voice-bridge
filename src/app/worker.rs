@@ -117,14 +117,23 @@ impl Worker {
 
 /// Ждёт, пока отпустят клавиши сочетания и модификаторы: иначе буквы станут командами.
 fn wait_release(hotkey: &[Input], recordings: &AtomicUsize, at_stop: usize) -> bool {
-    let started = Instant::now();
+    let mut started = Instant::now();
     loop {
         // каждый раз заново: вторую запись могли начать, пока ждём
         let new_recording = recordings.load(Ordering::Relaxed) != at_stop;
-        let down = policy::watched_inputs(hotkey, new_recording)
+        let held: Vec<Input> = policy::watched_inputs(hotkey, new_recording)
             .into_iter()
-            .any(inject::is_down);
-        match policy::release_wait(down, started.elapsed()) {
+            .filter(|&input| inject::is_down(input))
+            .collect();
+        // зажата только клавиша второй записи: текст ждёт без ухода в буфер, пока её не отпустят
+        if new_recording
+            && held
+                .iter()
+                .all(|&input| policy::is_hotkey_part(hotkey, input))
+        {
+            started = Instant::now();
+        }
+        match policy::release_wait(!held.is_empty(), started.elapsed()) {
             Wait::Type => return true,
             Wait::GiveUp => return false,
             Wait::Again => thread::sleep(Duration::from_millis(15)),
