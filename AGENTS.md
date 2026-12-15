@@ -58,7 +58,7 @@
 - Android: модель копируется в `android/app/src/main/assets/model/` из `dist\model` (`build-android.ps1`) и в git не попадает; без неё не соберётся APK; в APK она без сжатия (`noCompress`) — не менять.
 - Android: `INTERNET` от `onnxruntime-android` снят `tools:node="remove"` в манифесте — не возвращать, сети у приложения нет.
 - Android: подпись — `~/.android/debug.keystore`; потеряешь ключ — обновление поверх установленного не встанет. Поле-пароль служба игнорирует.
-- Версии раздельные: Windows — `vX.Y.Z` (`Cargo.toml`), Android — свой счётчик с 1.0.0, тег `android-vX.Y.Z`, `versionName` и растущий `versionCode` в `android/app/build.gradle.kts`. Android-релиз выпускать с `--latest=false` (кнопка «Скачать» в README ведёт на последний Windows-релиз) и менять ссылку на тег в разделе Android обоих README.
+- Версии раздельные: Windows — `vX.Y.Z` (`Cargo.toml`), Android — свой счётчик с 1.0.0, тег `android-vX.Y.Z`, `versionName` и растущий `versionCode` в `android/app/build.gradle.kts`. Заголовки релизов: `Voice Bridge <версия> Desktop` и `Voice Bridge <версия> Android`. Android-релиз выпускать с `--latest=false` (кнопка «Скачать» в README ведёт на последний Windows-релиз) и менять ссылку на тег в разделе Android обоих README.
 - Android: вибрация и волны на эмуляторе не проверяются (нет мотора, `-no-audio`) — только JVM-тесты и телефон; константы вибрации — в `HapticPlan`, анимаций и цветов — в `ui/Theme.kt`.
 - Android: `adb shell am start -S` останавливает приложение вместе со службой — включать службу заново через `settings put` (см. «Команды»).
 - Android: служба обязана отвечать `DictationMachine` (`modelLoaded`, `discarded`, `failed`, `recordingFailed`), иначе кнопка зависнет; команды машины исполняет очередь `exec`, не рекурсия.
