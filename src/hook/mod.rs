@@ -9,7 +9,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use windows_sys::Win32::Foundation::{LPARAM, LRESULT, POINT, WPARAM};
+use windows_sys::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -20,12 +20,20 @@ use crate::hotkey::{
 };
 use crate::inject;
 
+/// Как часто хуки ставятся заново: Windows молча снимает хук, не уложившийся в
+/// `LowLevelHooksTimeout`, и после сна или блокировки экрана он может не вернуться.
+const REINSTALL_PERIOD_MS: u32 = 5000;
+
 /// Фальшивый левый Ctrl, который Windows шлёт перед AltGr.
 const ALTGR_FAKE_SCAN: u32 = 0x21D;
 
 #[derive(Debug, Clone)]
 pub enum HookEvent {
     Start,
+    /// Запись началась, индикатор пока не показывать (сочетание из одних модификаторов).
+    Record,
+    /// Запись удержана: показать индикатор и грузить модель.
+    Reveal,
     Stop,
     Cancel,
     Captured(CaptureOutcome),
@@ -131,15 +139,22 @@ fn run(hotkey: Hotkey, sink: Sink, inbox: Receiver<Command>, ready: Sender<io::R
         // создаёт очередь сообщений нити до того, как в неё начнут слать
         PeekMessageW(&mut message, null_mut(), 0, 0, PM_NOREMOVE);
         let module = GetModuleHandleW(null());
-        let keyboard = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), module, 0);
-        let mouse = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), module, 0);
-        if keyboard.is_null() || mouse.is_null() {
+        let Some(mut hooks) = install_hooks(module) else {
             let _ = ready.send(Err(io::Error::last_os_error()));
             return;
-        }
+        };
+        let watchdog = SetTimer(null_mut(), 0, REINSTALL_PERIOD_MS, None);
         let _ = ready.send(Ok(GetCurrentThreadId()));
         while GetMessageW(&mut message, null_mut(), 0, 0) > 0 {
             match message.message {
+                WM_TIMER if watchdog != 0 && message.wParam == watchdog => {
+                    // новый хук ставится раньше, чем снимается старый: событий не теряем
+                    if let Some(fresh) = install_hooks(module) {
+                        UnhookWindowsHookEx(hooks.0);
+                        UnhookWindowsHookEx(hooks.1);
+                        hooks = fresh;
+                    }
+                }
                 WM_TIMER => on_timer(),
                 WM_APP => {
                     for command in inbox.try_iter() {
@@ -151,8 +166,29 @@ fn run(hotkey: Hotkey, sink: Sink, inbox: Receiver<Command>, ready: Sender<io::R
                 }
             }
         }
-        UnhookWindowsHookEx(keyboard);
-        UnhookWindowsHookEx(mouse);
+        UnhookWindowsHookEx(hooks.0);
+        UnhookWindowsHookEx(hooks.1);
+    }
+}
+
+/// Оба хука или ни одного.
+///
+/// # Safety
+/// `module` — дескриптор модуля процесса.
+unsafe fn install_hooks(module: HINSTANCE) -> Option<(HHOOK, HHOOK)> {
+    // SAFETY: процедуры хуков подходят по сигнатуре.
+    unsafe {
+        let keyboard = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), module, 0);
+        let mouse = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), module, 0);
+        if keyboard.is_null() || mouse.is_null() {
+            for hook in [keyboard, mouse] {
+                if !hook.is_null() {
+                    UnhookWindowsHookEx(hook);
+                }
+            }
+            return None;
+        }
+        Some((keyboard, mouse))
     }
 }
 
@@ -166,13 +202,17 @@ fn on_command(command: Command) {
             Command::SetHotkey(hotkey) => state.recognizer = Recognizer::new(hotkey),
             Command::SetMenuHotkey(hotkey) => state.menu = hotkey.map(ComboTrigger::new),
             Command::StartCapture(keyboard_only) => {
-                state.recognizer.reset();
+                state.forget_everything();
                 let at = state.epoch.elapsed();
-                state.capture = Some(if keyboard_only {
-                    Capture::keyboard_only(at)
-                } else {
-                    Capture::new(at)
-                });
+                let held = held_keys();
+                state.capture = Some(
+                    if keyboard_only {
+                        Capture::keyboard_only(at)
+                    } else {
+                        Capture::new(at)
+                    }
+                    .ignoring(held),
+                );
                 (state.sink)(HookEvent::CaptureHeld(Vec::new()));
             }
             Command::Reset => state.recognizer.reset(),
@@ -183,7 +223,8 @@ fn on_command(command: Command) {
 
 fn on_timer() {
     let actions = with_state(|state| {
-        state.armed = None;
+        // таймер периодический: одного срабатывания достаточно, дальше `arm` заведёт новый
+        state.disarm();
         let at = state.epoch.elapsed();
         let mut actions = Vec::new();
         if let Some(capture) = &mut state.capture {
@@ -192,7 +233,7 @@ fn on_timer() {
             }
             (state.sink)(HookEvent::CaptureHeld(capture.held().to_vec()));
             if capture.is_finished() {
-                state.capture = None;
+                state.end_capture();
             }
         } else {
             actions = state.recognizer.on_tick(at).actions;
@@ -210,21 +251,42 @@ impl State {
             Some(capture) => capture.deadline(),
             None => self.recognizer.deadline(),
         };
-        if deadline == self.armed {
+        if deadline == self.armed && (deadline.is_none() || self.timer != 0) {
             return;
         }
+        self.disarm();
         // SAFETY: таймер нити без окна и без процедуры.
         unsafe {
-            if self.timer != 0 {
-                KillTimer(null_mut(), self.timer);
-                self.timer = 0;
-            }
             if let Some(deadline) = deadline {
                 let wait = deadline.saturating_sub(self.epoch.elapsed());
                 self.timer = SetTimer(null_mut(), 0, wait.as_millis() as u32 + 1, None);
             }
         }
         self.armed = deadline;
+    }
+
+    /// Гасит таймер ожидания, если он заведён.
+    fn disarm(&mut self) {
+        if self.timer != 0 {
+            // SAFETY: таймер нити без окна.
+            unsafe { KillTimer(null_mut(), self.timer) };
+            self.timer = 0;
+        }
+        self.armed = None;
+    }
+
+    /// Захват закончился (или начинается): распознаватели не видели событий и могли
+    /// остаться с «зажатым», которого уже нет.
+    fn forget_everything(&mut self) {
+        self.recognizer.clear();
+        if let Some(menu) = &mut self.menu {
+            menu.reset();
+        }
+    }
+
+    fn end_capture(&mut self) {
+        self.capture = None;
+        self.forget_everything();
     }
 
     /// Возвращает, скрыть ли событие от приложения, и что сделать.
@@ -236,11 +298,7 @@ impl State {
         // клавиша меню видит всё, чтобы знать, что зажато, но молчит при захвате и записи
         if let (Some(menu), Input::Key(_)) = (&mut self.menu, input) {
             if down {
-                for held in menu.held().to_vec() {
-                    if held != input && !inject::is_down(held) {
-                        menu.forget(held);
-                    }
-                }
+                menu.sync(input, inject::is_down);
             }
             menu.set_muted(self.capture.is_some() || !self.recognizer.is_idle());
             let verdict = menu.on_input(event);
@@ -258,7 +316,7 @@ impl State {
 
     /// Захват клавиши или распознавание клавиши диктовки.
     fn dictation_input(&mut self, event: InputEvent, actions: &mut Vec<Action>) -> bool {
-        let InputEvent { input, down, .. } = event;
+        let InputEvent { down, .. } = event;
         if let Some(capture) = &mut self.capture {
             let verdict = capture.on_input(event);
             if let Some(outcome) = verdict.outcome {
@@ -266,17 +324,13 @@ impl State {
             }
             (self.sink)(HookEvent::CaptureHeld(capture.held().to_vec()));
             if capture.is_finished() {
-                self.capture = None;
+                self.end_capture();
             }
             verdict.swallow
         } else {
             if down {
                 // отпускание могло потеряться: окно администратора, блокировка экрана
-                for held in self.recognizer.visible_held() {
-                    if held != input && !inject::is_down(held) {
-                        actions.extend(self.recognizer.forget(held).actions);
-                    }
-                }
+                actions.extend(self.recognizer.sync(inject::is_down));
             }
             let verdict = self.recognizer.on_input(event);
             actions.extend(verdict.actions);
@@ -285,11 +339,23 @@ impl State {
     }
 }
 
+/// Что зажато к началу захвата: автоповторы этих клавиш (Enter, Пробел, которыми выбрали
+/// пункт «Клавиша…») назначаться не должны.
+fn held_keys() -> Vec<Input> {
+    // 0x08 — Backspace: ниже только кнопки мыши
+    (0x08u16..=0xFE)
+        .map(Input::Key)
+        .filter(|&key| inject::is_down(key))
+        .collect()
+}
+
 /// Выполняется вне заимствования состояния: `SendInput` может снова позвать хук.
 fn perform(actions: Vec<Action>) {
     for action in actions {
         let event = match action {
             Action::Start => HookEvent::Start,
+            Action::Record => HookEvent::Record,
+            Action::Reveal => HookEvent::Reveal,
             Action::Stop => HookEvent::Stop,
             Action::Cancel => HookEvent::Cancel,
             Action::Replay(input) => {

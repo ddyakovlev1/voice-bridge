@@ -1,5 +1,6 @@
 //! Оркестровка: окно приложения, значок, полоска, запись и нить распознавания.
 
+pub mod policy;
 mod worker;
 
 use std::cell::{Cell, RefCell};
@@ -7,7 +8,7 @@ use std::env;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::ptr::{null, null_mut};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
@@ -67,6 +68,10 @@ enum Capturing {
 struct Recording {
     recorder: Recorder,
     started: Instant,
+    /// Индикатор показан: для сочетания из одних модификаторов он ждёт порога удержания.
+    shown: bool,
+    /// Выбранный микрофон заменён системным: сказать об этом, когда покажем индикатор.
+    fell_back: bool,
 }
 
 struct App {
@@ -81,11 +86,17 @@ struct App {
     jobs: Sender<Job>,
     events: Receiver<Event>,
     model_ready: Arc<AtomicBool>,
+    /// Сколько записей начато: печатающая нить по нему узнаёт, что говорят дальше.
+    recordings: Arc<AtomicUsize>,
     recording: Option<Recording>,
     /// Записи, отданные на распознавание и ещё не обработанные.
     pending: usize,
     capturing: Option<Capturing>,
     message: Option<String>,
+    /// Сообщение, пришедшее посреди записи: ждёт её конца.
+    deferred: policy::Deferred,
+    /// Ошибка загрузки модели, о которой уже сообщили.
+    load_error: policy::RepeatedError,
     /// Где и когда меню закрыли щелчком мимо: если щелчок пришёлся на значок, оболочка
     /// тут же сообщит о нём, и меню не должно открыться снова.
     closed_by_click: Option<((i32, i32), Instant)>,
@@ -129,7 +140,7 @@ impl App {
             }
         } else if let Some(message) = &self.message {
             OverlayState::Message(message.clone())
-        } else if let Some(recording) = &self.recording {
+        } else if let Some(recording) = self.recording.as_ref().filter(|r| r.shown) {
             OverlayState::Recording {
                 level: recording.recorder.level(),
             }
@@ -143,38 +154,56 @@ impl App {
         self.overlay.show(state);
     }
 
-    fn start_recording(&mut self) {
+    /// `show` — сразу показать индикатор; иначе запись идёт тихо до [`App::reveal`].
+    fn start_recording(&mut self, show: bool) {
         if self.recording.is_some() {
             return;
         }
-        self.message = None;
-        // модель, если выгружена, грузится, пока пользователь говорит
-        let _ = self.jobs.send(Job::Load);
         match Recorder::start(self.settings.microphone.as_deref()) {
             Ok(recorder) => {
                 let fell_back = recorder.fell_back();
+                self.recordings.fetch_add(1, Ordering::Relaxed);
                 self.recording = Some(Recording {
                     recorder,
                     started: Instant::now(),
+                    shown: false,
+                    fell_back,
                 });
                 self.timer(TIMER_LEVEL, LEVEL_PERIOD);
                 self.timer(TIMER_LIMIT, audio::MAX_SECONDS as u32 * 1000);
-                if fell_back {
-                    self.say(
-                        tr(
-                            "Выбранный микрофон отключён — пишу с системного",
-                            "The selected microphone is disconnected — using the system one",
-                        ),
-                        SHORT_MESSAGE_TIME,
-                    );
-                } else {
-                    self.refresh();
+                if show {
+                    self.reveal();
                 }
             }
             Err(error) => {
                 self.hook.reset();
                 self.say(error.to_string(), MESSAGE_TIME);
             }
+        }
+    }
+
+    /// Запись удержана: индикатор и загрузка модели, пока пользователь говорит.
+    fn reveal(&mut self) {
+        let Some(recording) = self.recording.as_mut() else {
+            return;
+        };
+        if recording.shown {
+            return;
+        }
+        recording.shown = true;
+        let fell_back = recording.fell_back;
+        self.message = None;
+        let _ = self.jobs.send(Job::Load);
+        if fell_back {
+            self.say(
+                tr(
+                    "Выбранный микрофон отключён — пишу с системного",
+                    "The selected microphone is disconnected — using the system one",
+                ),
+                SHORT_MESSAGE_TIME,
+            );
+        } else {
+            self.refresh();
         }
     }
 
@@ -194,25 +223,46 @@ impl App {
             let job = Job::Transcribe {
                 samples,
                 hotkey: self.settings.hotkey.0.clone(),
+                recordings: self.recordings.load(Ordering::Relaxed),
             };
             if self.jobs.send(job).is_ok() {
                 self.pending += 1;
+            } else {
+                self.say(
+                    tr("Распознавание недоступно", "Recognition is unavailable"),
+                    MESSAGE_TIME,
+                );
+                return;
             }
         }
         self.refresh();
+        self.show_deferred();
+    }
+
+    /// Сообщение, дожидавшееся конца записи.
+    fn show_deferred(&mut self) {
+        if let Some(message) = self.deferred.take() {
+            self.say(message, MESSAGE_TIME);
+        }
     }
 
     fn cancel_recording(&mut self) {
         // удаление записи закрывает микрофон
-        if self.end_recording().is_some() {
-            self.message = None;
+        if let Some(recording) = self.end_recording() {
+            // тихая отмена (RCtrl+C) не трогает сообщение, которого никто и не вытеснял
+            if recording.shown {
+                self.message = None;
+            }
             self.refresh();
+            self.show_deferred();
         }
     }
 
     fn on_hook(&mut self, event: HookEvent) {
         match event {
-            HookEvent::Start => self.start_recording(),
+            HookEvent::Start => self.start_recording(true),
+            HookEvent::Record => self.start_recording(false),
+            HookEvent::Reveal => self.reveal(),
             HookEvent::Stop => self.stop_recording(),
             HookEvent::Cancel => self.cancel_recording(),
             HookEvent::CaptureHeld(held) => {
@@ -280,17 +330,30 @@ impl App {
     fn on_report(&mut self, report: Report) {
         match report {
             Report::Loaded => {
+                self.load_error.clear();
                 self.tray.set_error(false);
                 self.refresh();
             }
             Report::LoadFailed(error) => {
                 self.tray.set_error(true);
-                self.tray.notify(TITLE, &error);
+                // каждое нажатие просит модель снова: об одной и той же ошибке — один раз
+                if self.load_error.is_new(&error) {
+                    self.tray.notify(TITLE, &error);
+                }
             }
             Report::Done(message) => {
                 self.pending = self.pending.saturating_sub(1);
                 match message {
-                    Some(message) => self.say(message, MESSAGE_TIME),
+                    Some(message) => {
+                        // индикатор идущей записи сообщением не вытесняется
+                        if let Some(message) =
+                            self.deferred.offer(message, self.recording.is_some())
+                        {
+                            self.say(message, MESSAGE_TIME);
+                        } else {
+                            self.refresh();
+                        }
+                    }
                     None => self.refresh(),
                 }
             }
@@ -299,7 +362,19 @@ impl App {
 
     fn on_timer(&mut self, id: usize) {
         match id {
-            TIMER_LEVEL => self.refresh(),
+            TIMER_LEVEL => {
+                if self.recording.as_ref().is_some_and(|r| r.recorder.failed()) {
+                    // микрофон отключили: что успели записать — распознаём, запись закончена
+                    self.hook.reset();
+                    self.stop_recording();
+                    self.say(
+                        tr("Микрофон отключён", "Microphone disconnected"),
+                        MESSAGE_TIME,
+                    );
+                } else {
+                    self.refresh();
+                }
+            }
             TIMER_MESSAGE => {
                 self.kill_timer(TIMER_MESSAGE);
                 self.message = None;
@@ -652,10 +727,12 @@ pub fn run() -> ExitCode {
 
     let model_ready = Arc::new(AtomicBool::new(false));
     let (jobs, inbox) = mpsc::channel();
+    let recordings = Arc::new(AtomicUsize::new(0));
     let worker = Worker {
         home,
         mode: settings.memory_mode,
         ready: model_ready.clone(),
+        recordings: recordings.clone(),
     };
     thread::spawn(move || {
         worker.run(inbox, move |report| {
@@ -680,10 +757,13 @@ pub fn run() -> ExitCode {
         jobs,
         events,
         model_ready,
+        recordings,
         recording: None,
         pending: 0,
         capturing: None,
         message: None,
+        deferred: policy::Deferred::default(),
+        load_error: policy::RepeatedError::default(),
         closed_by_click: None,
     };
     app.hook.set_menu_hotkey(app.settings.menu_hotkey.clone());

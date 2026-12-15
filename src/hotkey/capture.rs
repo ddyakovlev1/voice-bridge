@@ -27,6 +27,9 @@ pub struct Capture {
     /// Нажатия, скрытые от приложения и ещё не отпущенные.
     held: Vec<Input>,
     done: bool,
+    /// Зажатое ещё до захвата (Enter или Пробел, которыми выбрали пункт): его автоповторы
+    /// не назначаются, а отпускание проходит мимо.
+    ignored: Vec<Input>,
     /// Только клавиатура (клавиша меню): мышь проходит мимо, одиночный Delete снимает клавишу.
     keyboard_only: bool,
 }
@@ -37,8 +40,15 @@ impl Capture {
             last_event: at,
             held: Vec::new(),
             done: false,
+            ignored: Vec::new(),
             keyboard_only: false,
         }
+    }
+
+    /// Клавиши, зажатые к началу захвата: пока их не отпустят, они не в счёт.
+    pub fn ignoring(mut self, held: impl IntoIterator<Item = Input>) -> Self {
+        self.ignored.extend(held);
+        self
     }
 
     /// Захват клавиши меню: кнопки мыши и колесо не принимаются, Delete снимает назначение.
@@ -54,6 +64,15 @@ impl Capture {
         let mut swallow = true;
         let mut outcome = None;
         if self.keyboard_only && !matches!(input, Input::Key(_)) {
+            return CaptureVerdict {
+                swallow: false,
+                outcome: None,
+            };
+        }
+        if self.ignored.contains(&input) {
+            if !down {
+                remove(&mut self.ignored, input);
+            }
             return CaptureVerdict {
                 swallow: false,
                 outcome: None,
@@ -88,7 +107,9 @@ impl Capture {
             // нажали ещё до начала захвата
             swallow = false;
         }
-        if swallow {
+        // после результата срок не продлевается: потерянное отпускание не должно
+        // держать захват, глотающий ввод, бесконечно
+        if swallow && !self.done {
             self.last_event = at;
         }
         self.done |= outcome.is_some();

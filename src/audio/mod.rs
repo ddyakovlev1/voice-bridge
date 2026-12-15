@@ -1,7 +1,8 @@
 //! Запись с микрофона. Поток открыт только на время записи и живёт в своей нити.
 
+use std::cell::Cell;
 use std::fmt;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
@@ -16,6 +17,31 @@ use crate::lang::tr;
 pub const MAX_SECONDS: u64 = 300;
 /// Тише этого в самом громком отрезке — тишина (около -54 дБ).
 const SILENCE_RMS: f32 = 0.002;
+
+/// Нижняя граница шкалы, дБ относительно полной шкалы: тихая речь комнатного микрофона
+/// лежит около -50...-40 дБ.
+pub const LEVEL_FLOOR_DB: f32 = -70.0;
+/// Верхняя граница шкалы, дБ.
+pub const LEVEL_CEIL_DB: f32 = -10.0;
+/// Доля пути к новому значению за один шаг шкалы: рост быстрый, спад медленный.
+const LEVEL_ATTACK: f32 = 0.7;
+const LEVEL_RELEASE: f32 = 0.18;
+
+/// Громкость для индикатора, 0..1, по среднеквадратичному значению отсчётов.
+pub fn level_of(rms: f32) -> f32 {
+    let db = 20.0 * rms.max(1e-6).log10();
+    ((db - LEVEL_FLOOR_DB) / (LEVEL_CEIL_DB - LEVEL_FLOOR_DB)).clamp(0.0, 1.0)
+}
+
+/// Один шаг сглаживания шкалы: быстрая атака, медленный спад.
+pub fn smooth_level(previous: f32, target: f32) -> f32 {
+    let rate = if target > previous {
+        LEVEL_ATTACK
+    } else {
+        LEVEL_RELEASE
+    };
+    previous + (target - previous) * rate
+}
 
 /// Сообщение об ошибке, готовое для показа пользователю.
 #[derive(Debug, Clone)]
@@ -61,7 +87,10 @@ pub fn list_devices() -> Vec<String> {
 #[derive(Default)]
 struct Shared {
     samples: Mutex<Vec<f32>>,
+    /// Самый громкий отрезок с прошлого чтения (биты `f32`: у неотрицательных порядок тот же).
     level: AtomicU32,
+    /// Поток микрофона сообщил об ошибке (устройство отключили).
+    failed: AtomicBool,
 }
 
 pub struct Recorder {
@@ -70,6 +99,8 @@ pub struct Recorder {
     thread: JoinHandle<()>,
     rate: u32,
     fell_back: bool,
+    /// Сглаженная шкала: помнит прошлое значение между опросами.
+    shown: Cell<f32>,
 }
 
 fn rms(samples: &[f32]) -> f32 {
@@ -97,6 +128,7 @@ where
 {
     let channels = usize::from(config.channels.max(1));
     let limit = config.sample_rate.0 as usize * MAX_SECONDS as usize;
+    let on_error = shared.clone();
     device
         .build_input_stream(
             config,
@@ -111,7 +143,9 @@ where
                             / channels as f32
                     })
                     .collect();
-                shared.level.store(rms(&mono).to_bits(), Ordering::Relaxed);
+                shared
+                    .level
+                    .fetch_max(rms(&mono).to_bits(), Ordering::Relaxed);
                 let mut samples = shared
                     .samples
                     .lock()
@@ -119,8 +153,8 @@ where
                 let room = limit.saturating_sub(samples.len()).min(mono.len());
                 samples.extend_from_slice(&mono[..room]);
             },
-            // отключили во время записи: распознаём то, что успели записать
-            |_| {},
+            // отключили во время записи: приложение увидит флаг и закончит запись
+            move |_| on_error.failed.store(true, Ordering::Relaxed),
             None,
         )
         .map_err(describe)
@@ -185,6 +219,7 @@ impl Recorder {
             thread,
             rate,
             fell_back,
+            shown: Cell::new(0.0),
         })
     }
 
@@ -192,10 +227,17 @@ impl Recorder {
         self.fell_back
     }
 
-    /// Громкость для индикатора, 0..1.
+    /// Громкость для индикатора, 0..1; вызывается через равные промежутки.
     pub fn level(&self) -> f32 {
-        let rms = f32::from_bits(self.shared.level.load(Ordering::Relaxed));
-        ((20.0 * rms.max(1e-6).log10() + 55.0) / 45.0).clamp(0.0, 1.0)
+        let rms = f32::from_bits(self.shared.level.swap(0, Ordering::Relaxed));
+        let level = smooth_level(self.shown.get(), level_of(rms));
+        self.shown.set(level);
+        level
+    }
+
+    /// Поток микрофона оборвался (устройство отключили): запись больше не пополняется.
+    pub fn failed(&self) -> bool {
+        self.shared.failed.load(Ordering::Relaxed)
     }
 
     /// Останавливает запись и отдаёт звук: 16 кГц моно.

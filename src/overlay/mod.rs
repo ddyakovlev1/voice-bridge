@@ -94,6 +94,13 @@ fn target_monitor() -> (RECT, i32) {
     }
 }
 
+/// Начинать ли шкалу записи с нуля. Пока пилюля гаснет, в `view.state` ещё лежит прежняя
+/// запись, и одного сравнения видов состояния мало: новая запись после паузы — тоже с нуля.
+pub fn fresh_levels(previous: &OverlayState, fading_out: bool, next: &OverlayState) -> bool {
+    matches!(next, OverlayState::Recording { .. })
+        && (fading_out || std::mem::discriminant(previous) != std::mem::discriminant(next))
+}
+
 /// Названия зажатых клавиш и кнопок для плашек полоски захвата.
 pub fn key_names(held: &[Input]) -> Vec<String> {
     held.iter()
@@ -268,7 +275,7 @@ impl Overlay {
             let hiding = state == OverlayState::Hidden;
             let new_kind = std::mem::discriminant(&view.state) != std::mem::discriminant(&state);
             if let OverlayState::Recording { level } = state {
-                if new_kind {
+                if fresh_levels(&view.state, view.target == 0.0, &state) {
                     view.levels = [0.0; BARS];
                 }
                 view.levels.rotate_left(1);

@@ -65,11 +65,12 @@ fn swallows(verdict: Verdict, actions: &[Action]) {
 #[test]
 fn holding_a_modifier_records_and_release_stops() {
     let mut r = recognizer(&[key(RCTRL)]);
-    passes(down(&mut r, key(RCTRL), 0), &[Action::Start]);
+    passes(down(&mut r, key(RCTRL), 0), &[Action::Record]);
     // автоповтор
     passes(down(&mut r, key(RCTRL), 30), &[]);
+    assert_eq!(r.on_tick(ms(350)).actions, [Action::Reveal]);
     passes(up(&mut r, key(RCTRL), 2000), &[Action::Stop]);
-    passes(down(&mut r, key(RCTRL), 3000), &[Action::Start]);
+    passes(down(&mut r, key(RCTRL), 3000), &[Action::Record]);
 }
 
 #[test]
@@ -118,7 +119,7 @@ fn modifier_hotkey_is_silently_cancelled_by_another_key() {
     passes(up(&mut r, key(C), 150), &[]);
     passes(down(&mut r, key(RCTRL), 160), &[]);
     passes(up(&mut r, key(RCTRL), 200), &[]);
-    passes(down(&mut r, key(RCTRL), 300), &[Action::Start]);
+    passes(down(&mut r, key(RCTRL), 300), &[Action::Record]);
 }
 
 #[test]
@@ -212,7 +213,7 @@ fn dragging_with_the_left_button_does_not_record() {
 #[test]
 fn win_and_alt_are_masked_so_no_menu_opens() {
     let mut r = recognizer(&[key(LWIN)]);
-    passes(down(&mut r, key(LWIN), 0), &[Action::Start, Action::Mask]);
+    passes(down(&mut r, key(LWIN), 0), &[Action::Record, Action::Mask]);
 
     let mut r = recognizer(&[key(LALT), key(SPACE)]);
     down(&mut r, key(LALT), 0);
@@ -267,7 +268,7 @@ fn lost_release_is_forgotten() {
     down(&mut r, key(A), 0);
     // отпускание A не дошло (окно администратора, блокировка экрана)
     r.forget(key(A));
-    passes(down(&mut r, key(RCTRL), 100), &[Action::Start]);
+    passes(down(&mut r, key(RCTRL), 100), &[Action::Record]);
 }
 
 struct Assigning(Capture);
@@ -549,5 +550,152 @@ fn keyboard_capture_ignores_mouse_and_delete_clears() {
     assert_eq!(
         c.event(key(DELETE), false, 20),
         (true, assigned(&[key(DELETE)]))
+    );
+}
+
+// --- правый Ctrl: запись с нажатия, индикатор после порога удержания (K5) ---
+
+#[test]
+fn modifier_hotkey_shows_the_indicator_only_after_the_hold_threshold() {
+    let mut r = recognizer(&[key(RCTRL)]);
+    passes(down(&mut r, key(RCTRL), 0), &[Action::Record]);
+    assert_eq!(r.deadline(), Some(ms(350)));
+    assert!(r.on_tick(ms(349)).actions.is_empty());
+    assert_eq!(r.on_tick(ms(350)).actions, [Action::Reveal]);
+    assert_eq!(r.deadline(), None);
+    passes(up(&mut r, key(RCTRL), 900), &[Action::Stop]);
+}
+
+#[test]
+fn modifier_chord_inside_the_threshold_is_cancelled_before_anything_shows() {
+    let mut r = recognizer(&[key(RCTRL)]);
+    down(&mut r, key(RCTRL), 0);
+    // RCtrl+C: до порога индикатора не было, остаётся тихая отмена
+    passes(down(&mut r, key(C), 100), &[Action::Cancel]);
+    assert_eq!(r.deadline(), None);
+    assert!(r.on_tick(ms(400)).actions.is_empty());
+}
+
+#[test]
+fn short_tap_of_a_modifier_hotkey_is_a_silent_cancel() {
+    let mut r = recognizer(&[key(RCTRL)]);
+    down(&mut r, key(RCTRL), 0);
+    passes(up(&mut r, key(RCTRL), 200), &[Action::Cancel]);
+    // отпустили после порога, а таймер ещё не сработал: запись удержана
+    down(&mut r, key(RCTRL), 1000);
+    passes(
+        up(&mut r, key(RCTRL), 1400),
+        &[Action::Reveal, Action::Stop],
+    );
+}
+
+#[test]
+fn modifier_hotkey_holding_is_not_idle_and_escape_cancels_it() {
+    let mut r = recognizer(&[key(RCTRL)]);
+    down(&mut r, key(RCTRL), 0);
+    assert!(!r.is_idle());
+    swallows(down(&mut r, key(ESC), 100), &[Action::Cancel]);
+}
+
+#[test]
+fn printing_key_hotkey_still_starts_with_the_indicator() {
+    let mut r = recognizer(&[key(F9)]);
+    swallows(down(&mut r, key(F9), 0), &[Action::Start]);
+    let mut r = recognizer(&[key(A)]);
+    down(&mut r, key(A), 0);
+    assert_eq!(r.on_tick(ms(350)).actions, [Action::Start]);
+}
+
+// --- потерянные отпускания (K4, K12) ---
+
+#[test]
+fn hidden_key_with_a_lost_release_does_not_turn_the_next_press_into_a_repeat() {
+    let mut r = recognizer(&[key(F9)]);
+    swallows(down(&mut r, key(F9), 0), &[Action::Start]);
+    // настоящий автоповтор по-прежнему прячется
+    swallows(down(&mut r, key(F9), 30), &[]);
+    swallows(down(&mut r, key(F9), 530), &[]);
+    // отпускание потерялось (Win+L): через минуту это новое нажатие
+    swallows(
+        down(&mut r, key(F9), 60_000),
+        &[Action::Stop, Action::Start],
+    );
+    swallows(up(&mut r, key(F9), 60_500), &[Action::Stop]);
+}
+
+#[test]
+fn visible_key_not_held_by_the_system_is_forgotten_by_sync() {
+    let mut r = recognizer(&[key(RCTRL)]);
+    down(&mut r, key(RCTRL), 0);
+    // система больше не считает RCtrl нажатым — отпускание потерялось
+    assert_eq!(r.sync(|_| false), [Action::Cancel]);
+    passes(down(&mut r, key(RCTRL), 100), &[Action::Record]);
+    // клавиша, которую система держит, остаётся
+    assert!(r.sync(|_| true).is_empty());
+}
+
+#[test]
+fn clear_forgets_held_hidden_keys_and_state() {
+    let mut r = recognizer(&[key(F9)]);
+    down(&mut r, key(F9), 0);
+    r.clear();
+    assert!(r.is_idle());
+    // без clear это был бы автоповтор и запись не началась бы
+    swallows(down(&mut r, key(F9), 100), &[Action::Start]);
+}
+
+// --- захват: потерянное отпускание и зажатое до начала (K1, K13) ---
+
+#[test]
+fn capture_after_the_result_does_not_extend_its_deadline() {
+    let mut c = Assigning(Capture::new(ms(0)));
+    c.event(key(LCTRL), true, 10);
+    c.event(X1, true, 20);
+    assert_eq!(
+        c.event(key(LCTRL), false, 100),
+        (true, assigned(&[key(LCTRL), X1]))
+    );
+    // отпускание X1 потерялось, пользователь печатает дальше
+    c.event(key(A), true, 5_000);
+    c.event(key(A), false, 5_100);
+    c.event(key(A), true, 9_000);
+    assert_eq!(c.0.deadline(), Some(ms(10_100)), "срок не сдвигается");
+    assert_eq!(c.0.on_tick(ms(10_100)), None);
+    assert!(c.0.is_finished());
+}
+
+#[test]
+fn capture_ignores_a_key_held_before_it_began() {
+    // Enter зажат, чтобы выбрать пункт «Клавиша…»: его автоповторы не назначаются
+    let mut c = Assigning(Capture::new(ms(0)).ignoring([key(0x0D)]));
+    assert_eq!(c.event(key(0x0D), true, 30), (false, None));
+    assert_eq!(c.event(key(0x0D), true, 60), (false, None));
+    assert_eq!(c.event(key(F9), true, 100), (true, None));
+    assert_eq!(c.event(key(F9), false, 200), (true, assigned(&[key(F9)])));
+    assert_eq!(c.event(key(0x0D), false, 300), (false, None));
+    // после отпускания Enter — обычная клавиша
+    let mut c = Assigning(Capture::new(ms(0)).ignoring([key(0x0D)]));
+    c.event(key(0x0D), false, 10);
+    c.event(key(0x0D), true, 20);
+    assert_eq!(
+        c.event(key(0x0D), false, 30),
+        (true, assigned(&[key(0x0D)]))
+    );
+}
+
+// --- клавиша меню: проглоченная клавиша не «забывается» (K8) ---
+
+#[test]
+fn menu_combo_sync_keeps_swallowed_keys_and_forgets_lost_visible_ones() {
+    let mut t = combo(&[key(LCTRL), key(M)]);
+    press(&mut t, key(LCTRL), true, 0);
+    assert_eq!(press(&mut t, key(M), true, 10), (true, true));
+    // система M не видела (мы её проглотили), поэтому is_down(M) — false
+    t.sync(key(A), |_| false);
+    assert_eq!(t.held(), [key(M)], "M проглочена и остаётся, Ctrl забыт");
+    assert_eq!(
+        press(&mut t, key(M), false, 20),
+        (false, true),
+        "отпускание M по-прежнему скрыто"
     );
 }

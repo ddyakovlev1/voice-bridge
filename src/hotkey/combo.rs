@@ -101,6 +101,21 @@ impl ComboTrigger {
         &self.held
     }
 
+    /// Сверка с системой перед нажатием `input`: видимые клавиши, которых система не держит,
+    /// отпущены. Скрытые (проглоченные) система не видит — их не трогаем, иначе зажатая M
+    /// в Ctrl+M «отпустилась» бы, а её отпускание дошло бы до программы.
+    pub fn sync(&mut self, input: Input, is_down: impl Fn(Input) -> bool) {
+        let lost: Vec<Input> = self
+            .held
+            .iter()
+            .copied()
+            .filter(|held| *held != input && !self.swallowed.contains(held) && !is_down(*held))
+            .collect();
+        for held in lost {
+            self.forget(held);
+        }
+    }
+
     /// Отпускание не дошло до хука: считать клавишу отпущенной.
     pub fn forget(&mut self, input: Input) {
         remove(&mut self.held, input);

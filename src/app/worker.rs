@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -13,9 +13,9 @@ use crate::config::{Input, MemoryMode};
 use crate::inject::{self, InjectError};
 use crate::lang::tr;
 
+use super::policy::{self, Wait};
+
 const IDLE_UNLOAD: Duration = Duration::from_secs(600);
-/// Дольше этого отпускания клавиш не ждём — текст уходит в буфер.
-const RELEASE_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub(super) enum Job {
     /// Загрузить модель, если выгружена: пока пользователь говорит.
@@ -23,6 +23,8 @@ pub(super) enum Job {
     Transcribe {
         samples: Vec<f32>,
         hotkey: Vec<Input>,
+        /// Сколько записей было начато к концу этой: больше — пользователь уже говорит дальше.
+        recordings: usize,
     },
     SetMemoryMode(MemoryMode),
 }
@@ -39,6 +41,8 @@ pub(super) struct Worker {
     pub home: PathBuf,
     pub mode: MemoryMode,
     pub ready: Arc<AtomicBool>,
+    /// Сколько записей начато с запуска.
+    pub recordings: Arc<AtomicUsize>,
 }
 
 impl Worker {
@@ -86,13 +90,24 @@ impl Worker {
                         report(Report::LoadFailed(error.to_string()));
                     }
                 }
-                Job::Transcribe { samples, hotkey } => {
-                    let message = match self.load(&mut engine, &report) {
+                Job::Transcribe {
+                    samples,
+                    hotkey,
+                    recordings,
+                } => {
+                    // паника в распознавании не должна убивать нить: «Распознаю…» повисло бы
+                    let outcome = policy::catch_panic(|| match self.load(&mut engine, &report) {
                         Err(error) => Some(error.to_string()),
-                        Ok(()) => engine
-                            .as_mut()
-                            .and_then(|engine| deliver(engine, &samples, &hotkey)),
-                    };
+                        Ok(()) => engine.as_mut().and_then(|engine| {
+                            deliver(engine, &samples, &hotkey, &self.recordings, recordings)
+                        }),
+                    });
+                    let message = outcome.unwrap_or_else(|_| {
+                        // состояние модели после паники неизвестно: загрузим заново
+                        engine = None;
+                        self.ready.store(false, Ordering::Relaxed);
+                        Some(tr("Сбой распознавания", "Recognition failed").to_string())
+                    });
                     report(Report::Done(message));
                 }
             }
@@ -101,20 +116,30 @@ impl Worker {
 }
 
 /// Ждёт, пока отпустят клавиши сочетания и модификаторы: иначе буквы станут командами.
-fn wait_release(hotkey: &[Input]) -> bool {
-    let modifiers = [0x10, 0x11, 0x12, 0x5B, 0x5C].map(Input::Key);
+fn wait_release(hotkey: &[Input], recordings: &AtomicUsize, at_stop: usize) -> bool {
     let started = Instant::now();
-    while hotkey.iter().chain(&modifiers).any(|&i| inject::is_down(i)) {
-        if started.elapsed() > RELEASE_TIMEOUT {
-            return false;
+    loop {
+        // каждый раз заново: вторую запись могли начать, пока ждём
+        let new_recording = recordings.load(Ordering::Relaxed) != at_stop;
+        let down = policy::watched_inputs(hotkey, new_recording)
+            .into_iter()
+            .any(inject::is_down);
+        match policy::release_wait(down, started.elapsed()) {
+            Wait::Type => return true,
+            Wait::GiveUp => return false,
+            Wait::Again => thread::sleep(Duration::from_millis(15)),
         }
-        thread::sleep(Duration::from_millis(15));
     }
-    true
 }
 
 /// Распознаёт и печатает; возвращает сообщение для полоски.
-fn deliver(engine: &mut Engine, samples: &[f32], hotkey: &[Input]) -> Option<String> {
+fn deliver(
+    engine: &mut Engine,
+    samples: &[f32],
+    hotkey: &[Input],
+    recordings: &AtomicUsize,
+    at_stop: usize,
+) -> Option<String> {
     let text = match engine.transcribe(samples) {
         Ok(text) => cleanup::for_insertion(&cleanup::clean(&text)),
         Err(error) => return Some(error.to_string()),
@@ -122,7 +147,7 @@ fn deliver(engine: &mut Engine, samples: &[f32], hotkey: &[Input]) -> Option<Str
     if text.is_empty() {
         return None;
     }
-    let typed = if !wait_release(hotkey) {
+    let typed = if !wait_release(hotkey, recordings, at_stop) {
         Err(InjectError::Blocked)
     } else if !inject::has_text_target() {
         Err(InjectError::NoTarget)

@@ -22,7 +22,13 @@ pub struct InputEvent {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
+    /// Начать запись и сразу показать индикатор.
     Start,
+    /// Начать запись без индикатора: сочетание из одних модификаторов (RCtrl+C) ещё может
+    /// оказаться обычным; индикатор покажет [`Action::Reveal`] после удержания.
+    Record,
+    /// Запись, начатая [`Action::Record`], удержана: показать индикатор и грузить модель.
+    Reveal,
     Stop,
     Cancel,
     Replay(Input),
@@ -38,6 +44,9 @@ pub struct Verdict {
 
 /// Одиночная кнопка мыши или печатающая клавиша начинает запись после такого удержания.
 pub const HOLD_THRESHOLD: Duration = Duration::from_millis(350);
+/// Нажатие, с которого не пришло ни автоповтора, ни отпускания, дольше этого — отпускание
+/// потерялось (автоповтор идёт чаще, первая пауза не длиннее секунды).
+pub const STALE_REPEAT: Duration = Duration::from_secs(2);
 /// Щелчки колеса, идущие чаще этого, — один прокрут.
 const WHEEL_QUIET: Duration = Duration::from_millis(300);
 /// Смещение с зажатой левой или правой кнопкой, с которого это перетаскивание.
@@ -91,6 +100,10 @@ enum State {
     Pending {
         since: Duration,
     },
+    /// Сочетание из одних модификаторов зажато: аудио пишется, индикатора ещё нет.
+    Holding {
+        since: Duration,
+    },
     /// Запись идёт, пока удерживаются все части.
     Recording,
     /// Запись включена колесом и ждёт второго прокрута.
@@ -103,6 +116,8 @@ pub struct Recognizer {
     held: Vec<Input>,
     /// Нажатия, не дошедшие до приложения: их отпускания тоже не должны дойти.
     swallowed: Vec<Input>,
+    /// Когда каждая зажатая клавиша нажималась в последний раз (с автоповторами).
+    downs: Vec<(Input, Duration)>,
     state: State,
     last_wheel: Option<Duration>,
 }
@@ -132,9 +147,46 @@ impl Recognizer {
             parts,
             held: Vec::new(),
             swallowed: Vec::new(),
+            downs: Vec::new(),
             state: State::Idle,
             last_wheel: None,
         }
+    }
+
+    /// Забыть всё зажатое и начатое: после захвата клавиши распознаватель не видел событий.
+    pub fn clear(&mut self) {
+        self.held.clear();
+        self.swallowed.clear();
+        self.downs.clear();
+        self.state = State::Idle;
+        self.last_wheel = None;
+    }
+
+    fn stamp(&mut self, input: Input, at: Duration) {
+        match self.downs.iter_mut().find(|(i, _)| *i == input) {
+            Some((_, last)) => *last = at,
+            None => self.downs.push((input, at)),
+        }
+    }
+
+    /// Нажатая клавиша ничего не присылала дольше [`STALE_REPEAT`]: её отпускание потеряно.
+    fn is_stale(&self, input: Input, at: Duration) -> bool {
+        self.downs
+            .iter()
+            .any(|&(i, last)| i == input && at.saturating_sub(last) > STALE_REPEAT)
+    }
+
+    /// Сверка с системой перед событием: видимые клавиши, которых система не держит,
+    /// отпущены (окно администратора, блокировка экрана). Скрытые хуком система не видит —
+    /// для них работает [`STALE_REPEAT`].
+    pub fn sync(&mut self, is_down: impl Fn(Input) -> bool) -> Vec<Action> {
+        let mut actions = Vec::new();
+        for held in self.visible_held() {
+            if !is_down(held) {
+                actions.extend(self.forget(held).actions);
+            }
+        }
+        actions
     }
 
     /// Нажатые сейчас клавиши и кнопки, не скрытые от приложения.
@@ -158,22 +210,39 @@ impl Recognizer {
         if down {
             self.on_down(input, at)
         } else {
-            self.on_up(input)
+            self.on_up(input, at)
         }
     }
 
     fn on_down(&mut self, input: Input, at: Duration) -> Verdict {
+        let mut lost = Vec::new();
         if self.held.contains(&input) {
-            // автоповтор
-            let hidden = self.swallowed.contains(&input)
-                || (self.state == State::Recording
-                    && self.parts.contains(&input)
-                    && !is_modifier(input));
-            return verdict(hidden, &[]);
+            if !self.is_stale(input, at) {
+                // автоповтор
+                self.stamp(input, at);
+                let hidden = self.swallowed.contains(&input)
+                    || (self.state == State::Recording
+                        && self.parts.contains(&input)
+                        && !is_modifier(input));
+                return verdict(hidden, &[]);
+            }
+            // отпускание потерялось: это новое нажатие
+            lost = self.forget(input).actions;
         }
-        self.held.push(input);
+        let mut fresh = self.on_fresh_down(input, at);
+        lost.append(&mut fresh.actions);
+        fresh.actions = lost;
+        fresh
+    }
 
-        let recording = matches!(self.state, State::Recording | State::Toggled);
+    fn on_fresh_down(&mut self, input: Input, at: Duration) -> Verdict {
+        self.held.push(input);
+        self.stamp(input, at);
+
+        let recording = matches!(
+            self.state,
+            State::Recording | State::Toggled | State::Holding { .. }
+        );
         if recording && input == Input::Key(VK_ESCAPE) {
             self.state = State::Idle;
             self.swallowed.push(input);
@@ -188,7 +257,7 @@ impl Recognizer {
                 remove(&mut self.swallowed, first);
                 verdict(true, &[Action::Press(first), Action::Press(input)])
             }
-            State::Recording => {
+            State::Recording | State::Holding { .. } => {
                 let other_chord =
                     self.parts.iter().all(|&p| is_modifier(p)) && !self.parts.contains(&input);
                 if other_chord {
@@ -228,6 +297,14 @@ impl Recognizer {
             self.swallowed.push(input);
             return verdict(true, &[]);
         }
+        if self.parts.iter().all(|&p| is_modifier(p)) {
+            // начало речи не теряется, а индикатор ждёт: вдруг это RCtrl+C
+            self.state = State::Holding { since: at };
+            return Verdict {
+                swallow: false,
+                actions: self.record_actions(),
+            };
+        }
         self.state = State::Recording;
         let swallow = !is_modifier(input);
         if swallow {
@@ -240,18 +317,37 @@ impl Recognizer {
     }
 
     fn start_actions(&self) -> Vec<Action> {
+        self.with_mask(Action::Start)
+    }
+
+    fn record_actions(&self) -> Vec<Action> {
+        self.with_mask(Action::Record)
+    }
+
+    fn with_mask(&self, first: Action) -> Vec<Action> {
         if self.parts.iter().any(|&p| opens_menu(p)) {
-            vec![Action::Start, Action::Mask]
+            vec![first, Action::Mask]
         } else {
-            vec![Action::Start]
+            vec![first]
         }
     }
 
-    fn on_up(&mut self, input: Input) -> Verdict {
+    fn on_up(&mut self, input: Input, at: Duration) -> Verdict {
         let was_held = remove(&mut self.held, input);
         let swallow = remove(&mut self.swallowed, input);
+        self.downs.retain(|&(i, _)| i != input);
         let part = was_held && self.parts.contains(&input);
         let actions = match self.state {
+            State::Holding { since } if part => {
+                self.state = State::Idle;
+                if at >= since + HOLD_THRESHOLD {
+                    // таймер не успел сработать: запись удержана
+                    vec![Action::Reveal, Action::Stop]
+                } else {
+                    // короткое касание модификатора: тихая отмена
+                    vec![Action::Cancel]
+                }
+            }
             State::Pending { .. } if part => {
                 self.state = State::Idle;
                 vec![Action::Replay(input)]
@@ -273,7 +369,7 @@ impl Recognizer {
         let shortcut = self.parts.len() == 1 && self.held.iter().any(|&i| is_modifier(i));
         if !self.parts.contains(&input) || !others_held || shortcut {
             let modifier_only = self.parts.iter().all(|&p| is_modifier(p));
-            if self.state == State::Recording && modifier_only {
+            if matches!(self.state, State::Recording | State::Holding { .. }) && modifier_only {
                 self.state = State::Idle;
                 return verdict(false, &[Action::Cancel]);
             }
@@ -301,10 +397,14 @@ impl Recognizer {
     pub fn on_tick(&mut self, at: Duration) -> Verdict {
         match self.deadline() {
             Some(deadline) if at >= deadline => {
+                let actions = match self.state {
+                    State::Holding { .. } => vec![Action::Reveal],
+                    _ => self.start_actions(),
+                };
                 self.state = State::Recording;
                 Verdict {
                     swallow: false,
-                    actions: self.start_actions(),
+                    actions,
                 }
             }
             _ => Verdict::default(),
@@ -334,7 +434,7 @@ impl Recognizer {
     /// Когда позвать [`Recognizer::on_tick`].
     pub fn deadline(&self) -> Option<Duration> {
         match self.state {
-            State::Pending { since } => Some(since + HOLD_THRESHOLD),
+            State::Pending { since } | State::Holding { since } => Some(since + HOLD_THRESHOLD),
             _ => None,
         }
     }
@@ -351,7 +451,7 @@ impl Recognizer {
 
     /// Отпускание не дошло до хука: считать клавишу отпущенной.
     pub fn forget(&mut self, input: Input) -> Verdict {
-        let mut verdict = self.on_up(input);
+        let mut verdict = self.on_up(input, Duration::ZERO);
         // повторять нажатие, отпускание которого потеряно, поздно
         verdict.actions.retain(|a| !matches!(a, Action::Replay(_)));
         verdict
