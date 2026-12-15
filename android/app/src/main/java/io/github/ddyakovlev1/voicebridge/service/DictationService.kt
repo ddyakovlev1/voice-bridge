@@ -112,6 +112,9 @@ class DictationService : AccessibilityService(), RecognitionListener, SharedPref
 
     private val tickRunnable = Runnable { tick() }
     private val gestureTick = Runnable { runGestures(gestures.tick(now())) }
+
+    /** Показывает запись, отложенную на окно перетаскивания ([GestureController.revealAt]). */
+    private val revealRecording = Runnable { if (state is ButtonState.Recording) button?.state = state }
     private val levelTick = object : Runnable {
         override fun run() {
             if (!recording) return
@@ -662,8 +665,12 @@ class DictationService : AccessibilityService(), RecognitionListener, SharedPref
 
     private fun render(newState: ButtonState) {
         state = newState
+        handler.removeCallbacks(revealRecording)
         val view = button ?: return
-        view.state = newState
+        // звук уже пишется, но волны — только когда ясно, что это не перетаскивание
+        val revealAt = if (newState is ButtonState.Recording && ::gestures.isInitialized) gestures.revealAt() else null
+        val wait = if (revealAt != null) revealAt - now() else 0L
+        if (wait > 0) handler.postDelayed(revealRecording, wait) else view.state = newState
         val text = when (newState) {
             ButtonState.Loading -> Lang.tr("Загружаю модель…", "Loading model…")
             ButtonState.Processing -> Lang.tr("Распознаю…", "Recognizing…")
@@ -818,6 +825,9 @@ class DictationService : AccessibilityService(), RecognitionListener, SharedPref
 
     /** Для проверок: кнопка сейчас проседает под пальцем. */
     internal fun buttonPressedForTest(): Boolean = button?.pressedDown == true
+
+    /** Что сейчас нарисовано на кнопке (может отставать от [buttonState] на окно перетаскивания). */
+    internal fun shownStateForTest(): ButtonState? = button?.state
 
     internal fun forceStartForTest(result: StartResult?) {
         forcedStart = result

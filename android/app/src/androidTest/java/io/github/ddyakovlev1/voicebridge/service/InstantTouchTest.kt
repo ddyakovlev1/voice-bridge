@@ -12,6 +12,7 @@ import io.github.ddyakovlev1.voicebridge.Settings
 import io.github.ddyakovlev1.voicebridge.audio.StartResult
 import io.github.ddyakovlev1.voicebridge.debug.TestFieldActivity
 import io.github.ddyakovlev1.voicebridge.dictation.ButtonState
+import io.github.ddyakovlev1.voicebridge.dictation.GestureController
 import io.github.ddyakovlev1.voicebridge.dictation.Command
 import io.github.ddyakovlev1.voicebridge.dictation.HapticKind
 import io.github.ddyakovlev1.voicebridge.dictation.InsertMode
@@ -89,6 +90,30 @@ class InstantTouchTest {
         assertTrue("после касания ожидалась запись, а не $afterDown", afterDown is ButtonState.Recording)
         // запись короче 300 мс выбрасывается без сообщения
         assertEquals(ButtonState.Idle, afterUp)
+    }
+
+    @Test
+    fun recordingLooksAppearOnlyAfterTheDragWindow() {
+        var shownAtDown: ButtonState? = null
+        var t = 0L
+        var c = android.graphics.Point()
+        onMain {
+            c = service().buttonCenter()!!
+            t = SystemClock.uptimeMillis()
+            service().touchForTest(event(MotionEvent.ACTION_DOWN, t, c.x.toFloat(), c.y.toFloat()))
+            shownAtDown = service().shownStateForTest()
+        }
+        assertTrue("волны не должны появляться на касании: $shownAtDown", shownAtDown !is ButtonState.Recording)
+        SystemClock.sleep(GestureController.DRAG_WINDOW_MS + 150)
+        var shownLater: ButtonState? = null
+        var state: ButtonState = ButtonState.Idle
+        onMain {
+            shownLater = service().shownStateForTest()
+            state = service().buttonState
+            service().touchForTest(event(MotionEvent.ACTION_CANCEL, t, c.x.toFloat(), c.y.toFloat()))
+        }
+        assertTrue("запись должна идти: $state", state is ButtonState.Recording)
+        assertTrue("после окна запись видна: $shownLater", shownLater is ButtonState.Recording)
     }
 
     @Test

@@ -151,6 +151,24 @@ class GestureControllerTest {
     }
 
     @Test
+    fun instantRecordingIsShownOnlyAfterTheDragWindow() {
+        val c = controller()
+        c.down(100f, 100f, 1000, instant = true)
+        assertEquals(1000L + GestureController.DRAG_WINDOW_MS, c.revealAt())
+        c.move(120f, 100f, 1100) // перетаскивание: показывать нечего
+        assertNull(c.revealAt())
+    }
+
+    @Test
+    fun heldRecordingIsShownAtOnce() {
+        val c = controller()
+        c.down(100f, 100f, 0, instant = false)
+        assertNull(c.revealAt()) // ещё не запись
+        c.tick(GestureController.HOLD_DELAY_MS)
+        assertNull(c.revealAt()) // удержание уже отличило запись от перетаскивания
+    }
+
+    @Test
     fun instantTouchMovingAfterTheWindowKeepsRecording() {
         val c = controller()
         c.down(100f, 100f, 0, instant = true)

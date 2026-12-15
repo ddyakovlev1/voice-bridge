@@ -13,6 +13,8 @@ import kotlin.math.hypot
  * Мгновенное касание (`instant`): запись начинается на самом `down`. Если палец в первые
  * [DRAG_WINDOW_MS] сдвинулся дальше порога — это перетаскивание: начатая запись выбрасывается
  * ([Gesture.HoldCancel]), кнопка едет за пальцем. Дальше окна — как обычная запись.
+ * Звук пишется с касания, а вид записи служба показывает с [revealAt]: перетаскивание
+ * не мелькает волнами.
  */
 class GestureController(private val touchSlopPx: Float, private val buttonDiameterPx: Float) {
     private enum class Phase { IDLE, PRESSED, DRAGGING, RECORDING }
@@ -110,6 +112,12 @@ class GestureController(private val touchSlopPx: Float, private val buttonDiamet
 
     /** Когда позвать [tick]; `null` — таймер не нужен. */
     fun deadline(): Long? = if (phase == Phase.PRESSED) downAt + HOLD_DELAY_MS else null
+
+    /**
+     * С какого момента показывать идущую запись. Мгновенная запись до конца [DRAG_WINDOW_MS] ещё
+     * может оказаться перетаскиванием, поэтому её вид ждёт окна; `null` — показывать сразу.
+     */
+    fun revealAt(): Long? = if (phase == Phase.RECORDING && instant) downAt + DRAG_WINDOW_MS else null
 
     private fun holdElapsed(t: Long) = t - downAt >= HOLD_DELAY_MS
 
