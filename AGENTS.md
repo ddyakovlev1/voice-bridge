@@ -9,8 +9,8 @@
 
 - Установка модели и `onnxruntime.dll` в `dist\` (один раз): `powershell -ExecutionPolicy Bypass -File setup.ps1`
 - Сборка release, exe кладётся в `dist\`: `powershell -ExecutionPolicy Bypass -File build.ps1`
-- Полная проверка (110 тестов): `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test`
-- Один тестовый файл (есть `cleanup config focus hotkey icons language screens theme transcribe windows`): `cargo test --test hotkey`
+- Полная проверка (160 тестов): `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test`
+- Один тестовый файл (есть `app cleanup config focus hotkey icons language screens theme transcribe windows`): `cargo test --test hotkey`
 - Распознать wav (у exe нет консоли, вывод читается только так): `Start-Process -Wait -NoNewWindow -RedirectStandardOutput out.txt -FilePath .\dist\voice-bridge.exe -ArgumentList '--transcribe','файл.wav'`
 - Android, сборка release-APK в `dist\voice-bridge.apk` (модель из `dist\model` — сначала `setup.ps1`): `powershell -ExecutionPolicy Bypass -File build-android.ps1`
 - Android, JVM-тесты (302 = 151 × debug/release): `cd android; .\gradlew.bat test`
