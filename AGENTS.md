@@ -13,7 +13,7 @@
 - Один тестовый файл (есть `app cleanup config focus hotkey icons language screens theme transcribe windows`): `cargo test --test hotkey`
 - Распознать wav (у exe нет консоли, вывод читается только так): `Start-Process -Wait -NoNewWindow -RedirectStandardOutput out.txt -FilePath .\dist\voice-bridge.exe -ArgumentList '--transcribe','файл.wav'`
 - Android, сборка release-APK в `dist\voice-bridge.apk` (модель из `dist\model` — сначала `setup.ps1`): `powershell -ExecutionPolicy Bypass -File build-android.ps1`
-- Android, JVM-тесты (302 = 151 × debug/release): `cd android; .\gradlew.bat test`
+- Android, JVM-тесты (304 = 152 × debug/release): `cd android; .\gradlew.bat test`
 - Android, инструментальные тесты (53, нужен запущенный эмулятор): `cd android; .\gradlew.bat connectedDebugAndroidTest`. Два полных прогона подряд — 53/53. Если что-то упало — перепроверить классом: `-Pandroid.testInstrumentationRunnerArguments.class=io.github.ddyakovlev1.voicebridge.service.ButtonStatesTest` (подставить класс). Эмулятор после долгой работы может завалить 10 тестов сразу — перезапуск с `-wipe-data`
 - Android, debug-APK с x86_64 для эмулятора: `cd android; .\gradlew.bat assembleDebug -PwithX86`
 - adb — `%LOCALAPPDATA%\Android\Sdk\platform-tools`, не в PATH. Эмулятор: `& "$env:LOCALAPPDATA\Android\Sdk\emulator\emulator.exe" -avd vb_test -no-window -no-audio -no-snapshot -no-boot-anim`
@@ -52,6 +52,7 @@
 - Запущенный `dist\voice-bridge.exe` блокирует копирование: `build.ps1` упадёт, пока программа в трее не закрыта.
 - `tests/screens/` — вывод `tests/screens.rs`, в git не коммитится; как и `dist/`, `target/`.
 - Тексты для пользователя — на двух языках через `lang::tr(русский, английский)`, имена в коде по-английски; цвета в hex только в `src/theme` (тест `tests/theme.rs` это проверяет).
+- Android: тексты — `Lang.tr`, hex-цвета только в `ui/Theme.kt` (и `res/values/colors.xml` для значков приложения — значения сверяет `ThemeTest`).
 - Android: release-APK только arm64 и на x86_64-эмуляторе падает (ONNX Runtime) — для эмулятора собирать с `-PwithX86` или debug.
 - Android: JVM-тесты идут на копии JDK `android/app/build/test-jdk` с системным VC runtime (Oracle JDK 17 + ORT 1.32 падают). Копия делается при конфигурации и при смене JDK не пересоздаётся — удалить `android/app/build/test-jdk`.
 - Android: модель копируется в `android/app/src/main/assets/model/` из `dist\model` (`build-android.ps1`) и в git не попадает; без неё не соберётся APK; в APK она без сжатия (`noCompress`) — не менять.

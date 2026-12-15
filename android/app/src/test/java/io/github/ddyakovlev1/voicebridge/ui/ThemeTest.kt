@@ -59,11 +59,26 @@ class ThemeTest {
         val hex = Regex("#[0-9a-fA-F]{6}\\b|#[0-9a-fA-F]{8}\\b|0x[0-9a-fA-F]{8}", RegexOption.IGNORE_CASE)
         val root = File("src/main")
         assertTrue(root.isDirectory, "тест запускается из каталога модуля app")
+        // цвета значка приложения Android обязан хранить в XML-ресурсах; их сверяет тест ниже
+        val launcherColors = File("src/main/res/values/colors.xml").canonicalFile
         val offenders = root.walkTopDown()
             .filter { it.isFile && it.extension in setOf("kt", "xml", "java") && it.name != "Theme.kt" }
+            .filter { it.canonicalFile != launcherColors }
             .filter { hex.containsMatchIn(it.readText()) }
             .map { it.path }
             .toList()
-        assertEquals(emptyList(), offenders, "hex-цвета только в Theme.kt")
+        assertEquals(emptyList(), offenders, "hex-цвета только в Theme.kt и colors.xml значка")
+    }
+
+    @Test
+    fun launcherIconColorsMatchDesktopTokens() {
+        val text = File("src/main/res/values/colors.xml").readText()
+        fun color(name: String): Int {
+            val match = Regex("""<color name="$name">#([0-9a-fA-F]{6})</color>""").find(text)
+                ?: throw AssertionError("нет цвета $name в colors.xml")
+            return ("FF" + match.groupValues[1]).toLong(16).toInt()
+        }
+        assertEquals(Theme.SURFACE_2, color("launcher_background"))
+        assertEquals(Theme.ACCENT, color("launcher_glyph"))
     }
 }

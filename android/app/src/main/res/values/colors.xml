@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Значок приложения, как у трея ПК: плитка surface-2 и линейный микрофон accent. -->
+    <color name="launcher_background">#2C2C2E</color>
+    <color name="launcher_glyph">#FF7A1A</color>
+</resources>

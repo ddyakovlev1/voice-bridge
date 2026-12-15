@@ -4,20 +4,36 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- микрофон на сетке 24, масштаб 2,2 и сдвиг в центр безопасной зоны -->
+    <!--
+        Как app_icon на ПК: линейный микрофон Lucide на сетке 24, линия 2.
+        Видимая часть адаптивного значка — 72 из 108; знак занимает 58 % из неё:
+        0,58 × 72 = 41,76, масштаб 41,76 / 24 = 1,74, сдвиг (108 − 41,76) / 2 = 33,12.
+    -->
     <group
-        android:scaleX="2.2"
-        android:scaleY="2.2"
-        android:translateX="27.6"
-        android:translateY="27.6">
-        <path
-            android:fillColor="@android:color/white"
-            android:pathData="M12,2a3,3 0 0 0 -3,3v7a3,3 0 0 0 6,0V5a3,3 0 0 0 -3,-3z" />
+        android:scaleX="1.74"
+        android:scaleY="1.74"
+        android:translateX="33.12"
+        android:translateY="33.12">
         <path
             android:fillColor="@android:color/transparent"
-            android:pathData="M19,10v2a7,7 0 0 1 -14,0v-2M12,19v3"
-            android:strokeColor="@android:color/white"
+            android:pathData="M12,2a3,3 0 0 0 -3,3v7a3,3 0 0 0 6,0V5a3,3 0 0 0 -3,-3z"
+            android:strokeColor="@color/launcher_glyph"
             android:strokeLineCap="round"
-            android:strokeWidth="1.75" />
+            android:strokeLineJoin="round"
+            android:strokeWidth="2" />
+        <path
+            android:fillColor="@android:color/transparent"
+            android:pathData="M19,10v2a7,7 0 0 1 -14,0v-2"
+            android:strokeColor="@color/launcher_glyph"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:strokeWidth="2" />
+        <path
+            android:fillColor="@android:color/transparent"
+            android:pathData="M12,19v3"
+            android:strokeColor="@color/launcher_glyph"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:strokeWidth="2" />
     </group>
 </vector>
