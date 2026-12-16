@@ -36,3 +36,7 @@
 ### Швы тестов
 - Юнит-тесты `NumberInput` в `menu.rs`, клавиатурные тесты `Session` в `window.rs` (`press`, `session_for`, `sub_index`, `sub_hover`).
 - `tests/windows.rs` — только свои окна; `cargo test --test windows` трижды подряд.
+
+## Что построили таски
+
+- T01: `pub enum DigitAction { Highlight(usize), Activate(usize) }`, `NumberInput::on_digit(..) -> Option<DigitAction>` (menu.rs); window.rs — `request_close`, `rebuild_or_defer`, `should_exit`, thread_local `CLOSE_LATER`; theme — `MENU_ARROW_GRID=24`, `MENU_ARROW_INK_LEFT=9`, `MENU_ARROW_INK_RIGHT=15` вместо `MENU_ARROW_COLUMN`.
