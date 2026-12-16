@@ -131,8 +131,11 @@ pub const MENU_MARK_COLUMN: i32 = 16;
 pub const MENU_MIN_WIDTH: i32 = 220;
 /// Колонка порядкового номера пункта: вмещает две цифры подписи-подсказки.
 pub const MENU_NUMBER_COLUMN: i32 = 16;
-/// Колонка стрелки подменю слева от номера: есть в каждой строке, чтобы цифры стояли ровно.
-pub const MENU_ARROW_COLUMN: i32 = 16;
+/// Стрелка подменю слева от номера: путь шеврона `m15 18-6-6 6-6` занимает на сетке значка 24×24
+/// только x 9–15, по этим краям «чернил» (а не по границам значка) выравниваются зазоры.
+pub const MENU_ARROW_GRID: i32 = 24;
+pub const MENU_ARROW_INK_LEFT: i32 = 9;
+pub const MENU_ARROW_INK_RIGHT: i32 = 15;
 /// Индикатор: высота пилюли и её наименьшая ширина.
 pub const PILL_HEIGHT: i32 = 44;
 pub const PILL_MIN_WIDTH: i32 = 220;

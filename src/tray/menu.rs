@@ -239,8 +239,10 @@ impl Columns {
     fn new(dpi: i32) -> Columns {
         let s = |v: i32| scale(v, dpi);
         let icon = s(theme::ICON_SIZE_BUTTON);
-        // путь шеврона `m15 18-6-6 6-6` занимает на сетке 24 только x 9–15
-        let (ink_left, ink_right) = (icon * 9 / 24, icon * 15 / 24);
+        let (ink_left, ink_right) = (
+            icon * theme::MENU_ARROW_INK_LEFT / theme::MENU_ARROW_GRID,
+            icon * theme::MENU_ARROW_INK_RIGHT / theme::MENU_ARROW_GRID,
+        );
         let number_width = s(theme::MENU_NUMBER_COLUMN);
         let digit_width = measure_text("0", hint_style(dpi)).0;
         let start = s(theme::SPACE_2);
@@ -491,12 +493,22 @@ impl Panel {
 /// Сколько ждать второй цифры двузначного номера.
 pub const NUMBER_CHORD_MS: u64 = 1000;
 
-/// Набор номера пункта цифрами: первая цифра сразу выбирает свой пункт, вторая в пределах
+/// Что делать с нажатой цифрой: подсветить пункт или, если это повтор, выбрать его как Enter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DigitAction {
+    Highlight(usize),
+    Activate(usize),
+}
+
+/// Набор номера пункта цифрами: первая цифра сразу подсвечивает свой пункт, вторая в пределах
 /// `NUMBER_CHORD_MS` — двузначный номер, если такой пункт есть, иначе начинает номер заново.
+/// Цифра, повторившая номер, подсвеченный предыдущей цифрой, — Enter на этом пункте.
 #[derive(Debug, Default)]
 pub struct NumberInput {
     /// Первая цифра и когда она нажата.
     first: Option<(usize, Duration)>,
+    /// Номер, подсвеченный предыдущей цифрой.
+    last: Option<usize>,
 }
 
 impl NumberInput {
@@ -504,25 +516,39 @@ impl NumberInput {
         NumberInput::default()
     }
 
-    /// `count` — сколько пунктов с номерами в уровне. Возвращает номер для подсветки.
-    pub fn on_digit(&mut self, digit: u8, at: Duration, count: usize) -> Option<usize> {
+    /// `count` — сколько пунктов с номерами в уровне.
+    pub fn on_digit(&mut self, digit: u8, at: Duration, count: usize) -> Option<DigitAction> {
         let digit = digit as usize;
         let chord = Duration::from_millis(NUMBER_CHORD_MS);
         if let Some((first, when)) = self.first.take() {
             let number = first * 10 + digit;
             if at.saturating_sub(when) < chord && number <= count {
-                return Some(number);
+                self.last = Some(number);
+                return Some(DigitAction::Highlight(number));
             }
         }
         if digit == 0 {
+            self.last = None;
             return None;
         }
         self.first = Some((digit, at));
-        (digit <= count).then_some(digit)
+        if digit > count {
+            self.last = None;
+            return None;
+        }
+        let repeat = self.last == Some(digit);
+        self.last = Some(digit);
+        Some(if repeat {
+            DigitAction::Activate(digit)
+        } else {
+            DigitAction::Highlight(digit)
+        })
     }
 
+    /// Забывает набранное: другая клавиша, смена уровня или подсветки, цифра без пункта.
     pub fn reset(&mut self) {
         self.first = None;
+        self.last = None;
     }
 }
 
@@ -618,6 +644,7 @@ pub fn preview(
 
 #[cfg(test)]
 mod tests {
+    use super::DigitAction::{Activate, Highlight};
     use super::*;
     use crate::lang::Language;
 
@@ -730,42 +757,77 @@ mod tests {
     #[test]
     fn single_digit_picks_its_item_and_zero_or_missing_pick_nothing() {
         let mut input = NumberInput::new();
-        assert_eq!(input.on_digit(3, ms(0), 6), Some(3));
+        assert_eq!(input.on_digit(3, ms(0), 6), Some(Highlight(3)));
         assert_eq!(input.on_digit(0, ms(5000), 6), None);
         assert_eq!(input.on_digit(9, ms(10000), 6), None);
         // в уровне меньше десяти пунктов вторая цифра — новый номер
-        assert_eq!(input.on_digit(1, ms(20000), 6), Some(1));
-        assert_eq!(input.on_digit(2, ms(20100), 6), Some(2));
+        assert_eq!(input.on_digit(1, ms(20000), 6), Some(Highlight(1)));
+        assert_eq!(input.on_digit(2, ms(20100), 6), Some(Highlight(2)));
     }
 
     #[test]
     fn second_digit_within_a_second_makes_two_digit_number() {
         let mut input = NumberInput::new();
-        assert_eq!(input.on_digit(1, ms(0), 12), Some(1));
-        assert_eq!(input.on_digit(2, ms(999), 12), Some(12));
+        assert_eq!(input.on_digit(1, ms(0), 12), Some(Highlight(1)));
+        assert_eq!(input.on_digit(2, ms(999), 12), Some(Highlight(12)));
         // после двузначного номера следующая цифра начинает заново
-        assert_eq!(input.on_digit(1, ms(1200), 12), Some(1));
-        assert_eq!(input.on_digit(0, ms(1300), 12), Some(10));
+        assert_eq!(input.on_digit(1, ms(1200), 12), Some(Highlight(1)));
+        assert_eq!(input.on_digit(0, ms(1300), 12), Some(Highlight(10)));
     }
 
     #[test]
     fn late_or_impossible_second_digit_starts_new_number() {
         let mut input = NumberInput::new();
-        assert_eq!(input.on_digit(1, ms(0), 12), Some(1));
-        assert_eq!(input.on_digit(2, ms(1000), 12), Some(2));
+        assert_eq!(input.on_digit(1, ms(0), 12), Some(Highlight(1)));
+        assert_eq!(input.on_digit(2, ms(1000), 12), Some(Highlight(2)));
         // 13 нет — «3» сама по себе
         let mut input = NumberInput::new();
-        assert_eq!(input.on_digit(1, ms(0), 12), Some(1));
-        assert_eq!(input.on_digit(3, ms(100), 12), Some(3));
+        assert_eq!(input.on_digit(1, ms(0), 12), Some(Highlight(1)));
+        assert_eq!(input.on_digit(3, ms(100), 12), Some(Highlight(3)));
         // 23 нет, и «0» после «2» не даёт 20 — ничего не меняется
         let mut input = NumberInput::new();
-        assert_eq!(input.on_digit(2, ms(0), 12), Some(2));
+        assert_eq!(input.on_digit(2, ms(0), 12), Some(Highlight(2)));
         assert_eq!(input.on_digit(0, ms(100), 12), None);
         // сброс забывает первую цифру
         let mut input = NumberInput::new();
-        assert_eq!(input.on_digit(1, ms(0), 12), Some(1));
+        assert_eq!(input.on_digit(1, ms(0), 12), Some(Highlight(1)));
         input.reset();
-        assert_eq!(input.on_digit(1, ms(100), 12), Some(1));
+        assert_eq!(input.on_digit(1, ms(100), 12), Some(Highlight(1)));
+    }
+
+    #[test]
+    fn same_digit_again_activates_each_time() {
+        let mut input = NumberInput::new();
+        assert_eq!(input.on_digit(3, ms(0), 6), Some(Highlight(3)));
+        assert_eq!(input.on_digit(3, ms(5000), 6), Some(Activate(3)));
+        assert_eq!(input.on_digit(3, ms(5100), 6), Some(Activate(3)));
+        // другая цифра подсвечивает, и повтор уже её
+        assert_eq!(input.on_digit(2, ms(5200), 6), Some(Highlight(2)));
+        assert_eq!(input.on_digit(2, ms(5300), 6), Some(Activate(2)));
+    }
+
+    #[test]
+    fn reset_or_missing_number_makes_next_digit_a_first_press() {
+        let mut input = NumberInput::new();
+        assert_eq!(input.on_digit(3, ms(0), 6), Some(Highlight(3)));
+        input.reset();
+        assert_eq!(input.on_digit(3, ms(100), 6), Some(Highlight(3)));
+        // цифра без пункта забывает прошлый номер
+        assert_eq!(input.on_digit(9, ms(200), 6), None);
+        assert_eq!(input.on_digit(3, ms(300), 6), Some(Highlight(3)));
+        assert_eq!(input.on_digit(0, ms(400), 6), None);
+        assert_eq!(input.on_digit(3, ms(500), 6), Some(Highlight(3)));
+    }
+
+    #[test]
+    fn double_one_is_item_eleven_within_a_second_and_enter_later() {
+        let mut input = NumberInput::new();
+        assert_eq!(input.on_digit(1, ms(0), 12), Some(Highlight(1)));
+        assert_eq!(input.on_digit(1, ms(900), 12), Some(Highlight(11)));
+        // через секунду «1», «1» — повтор: Enter на первом пункте
+        let mut input = NumberInput::new();
+        assert_eq!(input.on_digit(1, ms(0), 12), Some(Highlight(1)));
+        assert_eq!(input.on_digit(1, ms(1500), 12), Some(Activate(1)));
     }
 
     #[test]

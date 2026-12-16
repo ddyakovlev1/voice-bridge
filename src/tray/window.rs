@@ -1,7 +1,7 @@
 //! Окна меню трея: корневое принимает мышь и клавиатуру, подменю — только рисуется.
 //! Цикл сообщений свой, как у `TrackPopupMenu`: пока меню открыто, окно приложения живёт.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
 
@@ -14,7 +14,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use super::menu::{
-    Entry, Hover, Kind, NumberInput, Panel, SUBMENU_GRACE_MS, SubmenuSide, entries,
+    DigitAction, Entry, Hover, Kind, NumberInput, Panel, SUBMENU_GRACE_MS, SubmenuSide, entries,
     in_safe_triangle, margin, submenu_offset, submenu_side,
 };
 use super::{MenuOrigin, MenuOutcome, MenuState, TrayCommand, menu_position};
@@ -69,6 +69,8 @@ struct Session {
 
 thread_local! {
     static SESSION: RefCell<Option<Session>> = const { RefCell::new(None) };
+    /// Закрытие, которое не дошло до сессии, пока та была занята: доходит после освобождения.
+    static CLOSE_LATER: Cell<bool> = const { Cell::new(false) };
 }
 
 fn wide(text: &str) -> Vec<u16> {
@@ -78,6 +80,52 @@ fn wide(text: &str) -> Vec<u16> {
 fn with_session<R>(f: impl FnOnce(&mut Session) -> R) -> Option<R> {
     // вложенные сообщения во время вызова Win32 не должны падать на повторном заимствовании
     SESSION.with(|cell| cell.try_borrow_mut().ok()?.as_mut().map(f))
+}
+
+/// Просит закрыть меню (потеря активации или захвата мыши). Сессия занята — просьба
+/// запоминается, и цикл меню закроет его, как только заимствование освободится.
+fn request_close(cell: &RefCell<Option<Session>>, later: &Cell<bool>) {
+    let closed = cell.try_borrow_mut().ok().and_then(|mut slot| {
+        slot.as_mut().map(|s| {
+            if s.done.is_none() {
+                s.done = Some(None);
+            }
+        })
+    });
+    if closed.is_none() {
+        later.set(true);
+    }
+}
+
+/// Перестраивает меню по `fresh` (если есть) и по ранее отложенному состоянию. Сессия занята —
+/// самое новое состояние остаётся в `later` до следующей попытки, перестройка не теряется.
+fn rebuild_or_defer(
+    cell: &RefCell<Option<Session>>,
+    later: &mut Option<MenuState>,
+    fresh: Option<MenuState>,
+) {
+    if fresh.is_some() {
+        *later = fresh;
+    }
+    let Some(state) = later.take() else { return };
+    let rebuilt = cell.try_borrow_mut().ok().and_then(|mut slot| {
+        slot.as_mut().map(|s| {
+            s.rebuild(&state);
+            s.repaint();
+        })
+    });
+    if rebuilt.is_none() {
+        *later = Some(state);
+    }
+}
+
+/// Пора ли выйти из цикла меню. Сессия занята — меню не закрывается (проверка повторится),
+/// если только закрытие не отложено.
+fn should_exit(cell: &RefCell<Option<Session>>, later: &Cell<bool>) -> bool {
+    match cell.try_borrow() {
+        Ok(slot) => later.get() || slot.as_ref().is_none_or(|s| s.done.is_some()),
+        Err(_) => later.get(),
+    }
 }
 
 /// Какой пункт подменю подсветить сразу после открытия: под курсором, иначе первый
@@ -348,8 +396,9 @@ impl Session {
         self.sub = Some((index, level));
     }
 
-    /// Цифра подсвечивает пункт с номером в уровне, где фокус. Подменю цифра не открывает,
-    /// а выбор в корне другого пункта закрывает открытое.
+    /// Цифра подсвечивает пункт с номером в уровне, где фокус; та же цифра ещё раз — Enter на нём
+    /// (подменю открывается с фокусом внутри, настройка переключается). Первая цифра подменю не
+    /// открывает, а подсветка другого пункта корня закрывает открытое подменю.
     fn on_digit(&mut self, digit: u8) {
         if self.numbers_focus != self.focus {
             self.numbers.reset();
@@ -360,9 +409,10 @@ impl Session {
         let Some(count) = self.level_mut(focus).map(|l| l.panel.numbered()) else {
             return;
         };
-        let Some(number) = self.numbers.on_digit(digit, at, count) else {
+        let Some(action) = self.numbers.on_digit(digit, at, count) else {
             return;
         };
+        let (DigitAction::Highlight(number) | DigitAction::Activate(number)) = action;
         let Some(level) = self.level_mut(focus) else {
             return;
         };
@@ -371,11 +421,18 @@ impl Session {
             .index_of(number)
             .filter(|&r| level.panel.entries[r].selectable())
         else {
+            // пункта нет или он недоступен: ничего не меняется, и повтор уже не повтор
+            self.numbers.reset();
             return;
         };
-        level.set_hover(Some(row));
-        if focus == Focus::Root && self.root.hover.open != Some(row) {
-            self.close_sub();
+        match action {
+            DigitAction::Highlight(_) => {
+                level.set_hover(Some(row));
+                if focus == Focus::Root && self.root.hover.open != Some(row) {
+                    self.close_sub();
+                }
+            }
+            DigitAction::Activate(_) => self.choose(focus, row),
         }
     }
 
@@ -438,6 +495,9 @@ impl Session {
                 false
             };
             self.focus = Focus::Sub;
+            if changed {
+                self.numbers.reset();
+            }
             changed
         } else if self.root.contains(x, y) {
             let row = self
@@ -448,6 +508,9 @@ impl Session {
                 return false;
             }
             let changed = self.root.set_hover(row);
+            if changed {
+                self.numbers.reset();
+            }
             self.focus = Focus::Root;
             let nav = match row.map(|r| (r, self.root.panel.entries[r].kind.clone())) {
                 Some((r, Kind::Submenu)) => {
@@ -495,14 +558,15 @@ impl Session {
         self.on_key_event(vk, false, false);
     }
 
-    /// `repeat` — автоповтор зажатой клавиши (Enter и Пробел им не выбирают пункт заново),
+    /// `repeat` — автоповтор зажатой клавиши (Enter, Пробел и цифра им не срабатывают заново),
     /// `modified` — зажаты Ctrl, Alt, Win или Shift (цифра с ними пункт не выбирает).
     fn on_key_event(&mut self, vk: u16, repeat: bool, modified: bool) {
         if repeat && matches!(vk, VK_RETURN | VK_SPACE) {
             return;
         }
         if let Some(digit) = digit_of(vk) {
-            if !modified {
+            // автоповтор зажатой цифры не считается повтором: иначе удержание было бы рядом Enter
+            if !modified && !repeat {
                 self.on_digit(digit);
             }
             return;
@@ -698,16 +762,12 @@ unsafe extern "system" fn window_proc(
             0
         }
         WM_ACTIVATE if (wparam & 0xFFFF) as u32 == WA_INACTIVE => {
-            with_session(|s| s.done = Some(None));
+            SESSION.with(|cell| CLOSE_LATER.with(|later| request_close(cell, later)));
             0
         }
         WM_CAPTURECHANGED => {
             // мышь забрало другое окно: меню закрывается, как обычное
-            with_session(|s| {
-                if s.done.is_none() {
-                    s.done = Some(None);
-                }
-            });
+            SESSION.with(|cell| CLOSE_LATER.with(|later| request_close(cell, later)));
             0
         }
         WM_ERASEBKGND => 1,
@@ -718,11 +778,7 @@ unsafe extern "system" fn window_proc(
 
 /// Закрыть открытое меню извне. Вызывается из окна приложения, пока идёт цикл меню.
 pub(super) fn close_open() {
-    with_session(|s| {
-        if s.done.is_none() {
-            s.done = Some(None);
-        }
-    });
+    SESSION.with(|cell| CLOSE_LATER.with(|later| request_close(cell, later)));
     // цикл меню проверит `done` после этого сообщения; если меню нет — сообщение некому
     // SAFETY: сообщение без указателей в очередь своего потока.
     unsafe { PostThreadMessageW(GetCurrentThreadId(), WM_NULL, 0, 0) };
@@ -862,6 +918,8 @@ pub(super) fn run(
         // оболочка могла оставить «крутящийся» курсор после щелчка по значку
         SetCursor(LoadCursorW(null_mut(), IDC_ARROW));
 
+        CLOSE_LATER.set(false);
+        let mut later: Option<MenuState> = None;
         let mut msg: MSG = std::mem::zeroed();
         loop {
             let got = GetMessageW(&mut msg, null_mut(), 0, 0);
@@ -874,18 +932,11 @@ pub(super) fn run(
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
             // настройку исполняет приложение — вне заимствования сессии
-            if let Some(command) = with_session(|s| s.pending.take()).flatten() {
-                let fresh = apply(command);
-                with_session(|s| {
-                    s.rebuild(&fresh);
-                    s.repaint();
-                });
-            }
-            if SESSION.with(|cell| {
-                cell.try_borrow()
-                    .ok()
-                    .is_none_or(|s| s.as_ref().is_none_or(|s| s.done.is_some()))
-            }) {
+            let fresh = with_session(|s| s.pending.take())
+                .flatten()
+                .map(&mut *apply);
+            SESSION.with(|cell| rebuild_or_defer(cell, &mut later, fresh));
+            if SESSION.with(|cell| CLOSE_LATER.with(|close| should_exit(cell, close))) {
                 break;
             }
         }
@@ -1043,9 +1094,121 @@ mod tests {
             Some(MICROPHONE),
             "тот же пункт — подменю остаётся"
         );
+        assert_eq!(
+            s.focus,
+            Focus::Root,
+            "первая цифра подменю не делает активным"
+        );
+        // повторная «1» — Enter: открытое наведением подменю становится активным
+        press(&mut s, &[KEY_1]);
+        assert_eq!(sub_index(&s), Some(MICROPHONE));
+        assert_eq!(s.focus, Focus::Sub);
+        s.focus = Focus::Root;
         press(&mut s, &[KEY_3]);
         assert_eq!(s.root.hover.current, Some(2));
         assert_eq!(sub_index(&s), None, "другой пункт закрывает подменю");
+    }
+
+    #[test]
+    fn repeated_digit_opens_submenu_with_focus_inside() {
+        let mut s = session_for(&state());
+        press(&mut s, &[KEY_2]);
+        assert_eq!(s.root.hover.current, Some(1));
+        assert_eq!(sub_index(&s), None, "первая цифра только подсвечивает");
+        press(&mut s, &[KEY_2]);
+        assert_eq!(sub_index(&s), Some(1), "вторая — Enter: подменю открыто");
+        assert_eq!(s.focus, Focus::Sub);
+        assert_eq!(sub_hover(&s), Some(0), "первый пункт подменю подсвечен");
+        assert_eq!(s.done, None);
+    }
+
+    #[test]
+    fn repeated_digit_toggles_setting_every_time_and_keeps_menu_open() {
+        let mut s = session_for(&state());
+        press(&mut s, &[KEY_3]);
+        assert_eq!(s.pending, None, "первая цифра ничего не переключает");
+        press(&mut s, &[KEY_3]);
+        assert_eq!(s.pending.take(), Some(TrayCommand::ToggleAutostart));
+        press(&mut s, &[KEY_3]);
+        assert_eq!(s.pending.take(), Some(TrayCommand::ToggleAutostart));
+        assert_eq!(s.done, None, "меню не закрывается");
+    }
+
+    #[test]
+    fn digits_in_opened_submenu_belong_to_it_and_first_one_is_not_a_repeat() {
+        let mut s = session_for(&state());
+        press(&mut s, &[KEY_2, KEY_2, KEY_2]);
+        assert_eq!(
+            sub_hover(&s),
+            Some(1),
+            "«2» в подменю подсвечивает второй пункт"
+        );
+        assert_eq!(
+            s.pending, None,
+            "первая цифра в подменю не повтор открывшей"
+        );
+        press(&mut s, &[KEY_2]);
+        assert_eq!(
+            s.pending,
+            Some(TrayCommand::SetMemoryMode(
+                crate::config::MemoryMode::UnloadIdle
+            ))
+        );
+        assert_eq!(s.done, None);
+        assert_eq!(s.focus, Focus::Sub);
+    }
+
+    #[test]
+    fn digit_after_other_key_or_mouse_hover_change_is_not_a_repeat() {
+        // стрелки между цифрами
+        let mut s = session_for(&state());
+        press(&mut s, &[KEY_3, VK_UP, VK_DOWN, KEY_3]);
+        assert_eq!(s.root.hover.current, Some(2));
+        assert_eq!(s.pending, None);
+        // мышь увела подсветку и вернула
+        let mut s = session_for(&state());
+        press(&mut s, &[KEY_3]);
+        let at = |s: &Session, row: usize| {
+            let (top, height) = s.root.panel.row(row);
+            (s.root.origin.0 + 40, s.root.origin.1 + top + height / 2)
+        };
+        let (x, y) = at(&s, 6);
+        s.track(x, y, false);
+        let (x, y) = at(&s, 2);
+        s.track(x, y, false);
+        press(&mut s, &[KEY_3]);
+        assert_eq!(s.pending, None, "после мыши цифра — первое нажатие");
+        press(&mut s, &[KEY_3]);
+        assert_eq!(s.pending, Some(TrayCommand::ToggleAutostart));
+    }
+
+    #[test]
+    fn modified_or_auto_repeated_digit_is_not_a_repeat() {
+        let mut s = session_for(&state());
+        s.on_key_event(KEY_3, false, false);
+        s.on_key_event(KEY_3, false, true);
+        assert_eq!(s.pending, None, "цифра с модификатором");
+        s.on_key_event(KEY_3, true, false);
+        s.on_key_event(KEY_3, true, false);
+        assert_eq!(s.pending, None, "автоповтор зажатой цифры");
+        s.on_key_event(KEY_3, false, false);
+        assert_eq!(s.pending, Some(TrayCommand::ToggleAutostart));
+    }
+
+    #[test]
+    fn escape_in_submenu_steps_back_and_next_digit_is_a_first_press() {
+        let mut s = session_for(&state());
+        press(&mut s, &[KEY_1, KEY_1]);
+        assert_eq!(s.focus, Focus::Sub);
+        press(&mut s, &[VK_ESCAPE]);
+        assert_eq!(sub_index(&s), None);
+        assert_eq!(s.focus, Focus::Root);
+        assert_eq!(s.done, None, "меню осталось открытым");
+        assert_eq!(s.root.hover.current, Some(MICROPHONE));
+        press(&mut s, &[KEY_1]);
+        assert_eq!(sub_index(&s), None, "цифра после Esc — первое нажатие");
+        press(&mut s, &[VK_ESCAPE]);
+        assert_eq!(s.done, Some(None), "Esc в корне закрывает");
     }
 
     #[test]
@@ -1106,6 +1269,58 @@ mod tests {
         let (_, level) = s.sub.as_ref().unwrap();
         assert!(level.panel.entries[1].checked, "галочка на новом месте");
         assert!(!level.panel.entries[0].checked);
+    }
+
+    #[test]
+    fn rebuild_requested_while_session_is_busy_is_kept_and_done_later() {
+        let cell = RefCell::new(Some(session_for(&state())));
+        let before = cell.borrow().as_ref().unwrap().root.panel.width;
+        let mut long = state();
+        long.hotkey = "Ctrl + Alt + Shift + Пробел".into();
+        long.menu_hotkey = Some("Ctrl + Alt + Shift + Правая кнопка мыши".into());
+        let mut later = None;
+        {
+            // вложенное сообщение во время вызова Win32: сессия занята
+            let _busy = cell.borrow_mut();
+            let mut another = state();
+            another.autostart = true;
+            rebuild_or_defer(&cell, &mut later, Some(another));
+            rebuild_or_defer(&cell, &mut later, Some(long.clone()));
+            assert!(later.is_some(), "перестройка отложена, не потеряна");
+        }
+        assert_eq!(cell.borrow().as_ref().unwrap().root.panel.width, before);
+        // освободилось — следующая проверка цикла выполняет самое новое состояние
+        rebuild_or_defer(&cell, &mut later, None);
+        assert!(later.is_none());
+        let slot = cell.borrow();
+        let session = slot.as_ref().unwrap();
+        assert_eq!(
+            session.root.panel.entries.len(),
+            entries(&long).len(),
+            "меню перестроено"
+        );
+        assert!(session.root.panel.entries[2].checked == long.autostart);
+        assert_eq!(session.done, None, "перестройка меню не закрывает");
+    }
+
+    #[test]
+    fn busy_session_does_not_close_menu_and_lost_close_arrives_after_release() {
+        let cell = RefCell::new(Some(session_for(&state())));
+        let later = Cell::new(false);
+        {
+            let _busy = cell.borrow_mut();
+            assert!(!should_exit(&cell, &later), "занято — не закрываем");
+            // потерянные WM_ACTIVATE / WM_CAPTURECHANGED не оставляют меню висеть
+            request_close(&cell, &later);
+            assert!(later.get(), "закрытие запомнено");
+            assert!(should_exit(&cell, &later), "и дойдёт, когда цикл спросит");
+        }
+        later.set(false);
+        assert!(!should_exit(&cell, &later));
+        request_close(&cell, &later);
+        assert!(!later.get());
+        assert_eq!(cell.borrow().as_ref().unwrap().done, Some(None));
+        assert!(should_exit(&cell, &later));
     }
 
     #[test]

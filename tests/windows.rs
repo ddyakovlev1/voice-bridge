@@ -10,8 +10,10 @@ use voice_bridge::inject::has_text_target;
 use voice_bridge::overlay::{Overlay, OverlayState};
 use voice_bridge::tray::{MenuOrigin, MenuOutcome, MenuState, TrayCommand, show_menu};
 use windows_sys::Win32::Foundation::{POINT, RECT};
+use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    SetFocus, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_NUMPAD1, VK_RETURN, VK_RIGHT,
+    GetAsyncKeyState, SetFocus, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_LWIN, VK_MENU,
+    VK_NUMPAD1, VK_RETURN, VK_RIGHT, VK_RWIN, VK_SHIFT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -33,13 +35,13 @@ impl CursorRestore {
     fn at(x: i32, y: i32) -> CursorRestore {
         let mut previous = POINT { x: 0, y: 0 };
         // SAFETY: указатель возвращается в прежнюю точку при уничтожении guard.
-        assert_ne!(
-            unsafe { GetCursorPos(&mut previous) },
-            0,
-            "позиция курсора прочитана"
-        );
+        let read = unsafe { GetCursorPos(&mut previous) };
         let restore = CursorRestore(previous);
-        assert_ne!(unsafe { SetCursorPos(x, y) }, 0, "курсор перемещён");
+        // курсор — удобство, а не условие: на заблокированном экране его не сдвинуть, и это
+        // не повод ронять тест
+        if read == 0 || unsafe { SetCursorPos(x, y) } == 0 {
+            eprintln!("курсор не перемещён: меню открывается там, где он стоит");
+        }
         restore
     }
 }
@@ -82,19 +84,58 @@ fn pump(duration: Duration) {
     }
 }
 
+/// Принадлежит ли окно этому процессу: окно запущенного `voice-bridge.exe` того же класса
+/// за своё приниматься не должно.
+fn is_own(window: windows_sys::Win32::Foundation::HWND) -> bool {
+    let mut process = 0;
+    // SAFETY: запрос к живому или уже исчезнувшему окну безопасен.
+    unsafe { GetWindowThreadProcessId(window, &mut process) };
+    process == unsafe { GetCurrentProcessId() }
+}
+
+/// Видимое окно класса из этого процесса, иначе 0.
 fn find(class: &str) -> isize {
     let class = wide(class);
-    // SAFETY: строка с нулём на конце; перебираем окна, пока не найдём видимое.
+    // SAFETY: строка с нулём на конце; перебираем окна, пока не найдём своё видимое.
     unsafe {
         let mut window = FindWindowW(class.as_ptr(), null_mut());
         while !window.is_null() {
-            if IsWindowVisible(window) != 0 {
+            if is_own(window) && IsWindowVisible(window) != 0 {
                 return window as isize;
             }
             window = FindWindowExW(null_mut(), window, class.as_ptr(), null_mut());
         }
     }
     0
+}
+
+/// Ждёт, пока выполнится условие, но не дольше `limit`; возвращает, выполнилось ли оно.
+fn wait_until(limit: Duration, mut condition: impl FnMut() -> bool) -> bool {
+    let end = Instant::now() + limit;
+    loop {
+        if condition() {
+            return true;
+        }
+        if Instant::now() > end {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Меню читает Ctrl/Alt/Win/Shift у системы и с ними цифры не выбирает: зажатый модификатор
+/// (пользователь за машиной) ждём недолго, иначе тест честно говорит о причине.
+fn require_no_modifiers() {
+    let held = || {
+        [VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN, VK_SHIFT]
+            .into_iter()
+            // SAFETY: простой запрос состояния клавиши.
+            .any(|key| unsafe { GetAsyncKeyState(key as i32) } < 0)
+    };
+    assert!(
+        wait_until(Duration::from_secs(5), || !held()),
+        "зажат Ctrl, Alt, Win или Shift: отпустите его на время теста меню"
+    );
 }
 
 #[test]
@@ -172,6 +213,7 @@ fn drive_opened(
     closing: &'static [u16],
 ) -> Run {
     let _turn = foreground();
+    require_no_modifiers();
     let _cursor = CursorRestore::at_safe_menu_origin();
     let applied = Arc::new(Mutex::new(Vec::new()));
     let seen = applied.clone();
@@ -179,31 +221,26 @@ fn drive_opened(
         let window = wait_for("VoiceBridgeMenu");
         assert_ne!(window, 0, "окно меню не появилось");
         let post = |keys: &[u16]| {
-            for (n, &key) in keys.iter().enumerate() {
-                if n > 0 {
-                    // клавиши по очереди: меню разбирает каждую до следующей
-                    thread::sleep(Duration::from_millis(60));
-                }
-                // SAFETY: сообщение окну меню своего процесса.
-                unsafe { PostMessageW(window as *mut _, WM_KEYDOWN, key as usize, 0) };
+            // очередь сообщений сохраняет порядок: пауз между клавишами не нужно
+            for &key in keys {
+                post_key(window, key, 0);
             }
         };
         post(keys);
-        let end = Instant::now() + Duration::from_secs(5);
-        while seen.lock().unwrap().len() < settings && Instant::now() < end {
-            thread::sleep(Duration::from_millis(10));
-        }
-        if settings == 0 {
-            // настроек нет, ждать нечего: даём меню разобрать последнюю клавишу
-            thread::sleep(Duration::from_millis(60));
-        }
+        wait_until(Duration::from_secs(5), || {
+            seen.lock().unwrap().len() >= settings
+        });
         // После применения настройки меню перестраивается в том же проходе цикла; отправленное
         // (не отложенное) сообщение окно разбирает, только вернувшись к ожиданию, то есть
         // когда перестройка уже закончилась.
         // SAFETY: сообщение без указателей своему окну; уничтоженное не отвечает.
         unsafe { SendMessageW(window as *mut _, WM_NULL, 0, 0) };
-        // SAFETY: проверка своего окна; уничтоженное даёт 0.
-        let open = unsafe { IsWindowVisible(window as *mut _) } != 0;
+        // Закрывшие меню клавиши исчезают окном быстро; открытым оно остаётся весь срок.
+        let open = !wait_until(Duration::from_millis(300), || {
+            // SAFETY: проверка своего окна; уничтоженное даёт 0.
+            let visible = unsafe { IsWindowVisible(window as *mut _) };
+            visible == 0
+        });
         post(closing);
         open
     });
@@ -285,6 +322,27 @@ fn digit_and_enter_apply_setting_and_menu_stays_open() {
 }
 
 #[test]
+fn repeated_digit_works_as_enter_in_both_levels_and_menu_stays_open() {
+    // «3», «3» — «Запускать вместе с Windows»; «1», «1» — открыть «Микрофон»,
+    // в подменю «2», «2» — второй пункт, первый из них только подсвечивает
+    let run = drive(
+        &[KEY_3, KEY_3, KEY_1, KEY_1, KEY_2, KEY_2],
+        2,
+        &[VK_ESCAPE, VK_ESCAPE],
+    );
+    assert_eq!(
+        run.applied,
+        [
+            TrayCommand::ToggleAutostart,
+            TrayCommand::SetMicrophone(Some("Гарнитура".into()))
+        ]
+    );
+    assert!(run.open_after_keys, "меню осталось открытым");
+    assert_eq!(run.outcome.command, None);
+    assert_eq!(find("VoiceBridgeMenu"), 0, "окна меню уничтожены");
+}
+
+#[test]
 fn menu_opened_from_keyboard_at_the_pointer_highlights_item_one() {
     // значок без прямоугольника (скрытая область, ошибка) — меню у курсора, но пункт 1
     // подсвечен: два раза вниз — пункт 3 «Запускать вместе с Windows»
@@ -361,7 +419,7 @@ fn menu_windows() -> (Option<RECT>, Option<RECT>) {
     unsafe {
         let mut window = FindWindowW(class.as_ptr(), null_mut());
         while !window.is_null() {
-            if IsWindowVisible(window) != 0 {
+            if is_own(window) && IsWindowVisible(window) != 0 {
                 let mut rect: RECT = std::mem::zeroed();
                 GetWindowRect(window, &mut rect);
                 if GetWindowLongW(window, GWL_EXSTYLE) as u32 & WS_EX_NOACTIVATE != 0 {
@@ -406,6 +464,7 @@ struct LeftMenu {
 /// именем устройства — подменю шире.
 fn drive_at_right_edge(keys: &'static [u16], widen: bool) -> Option<LeftMenu> {
     let _turn = foreground();
+    require_no_modifiers();
     // SAFETY: простой запрос размера экрана.
     let screen = unsafe { GetSystemMetrics(SM_CXSCREEN) };
     if screen < 1000 {
@@ -413,19 +472,19 @@ fn drive_at_right_edge(keys: &'static [u16], widen: bool) -> Option<LeftMenu> {
         return None;
     }
     let _cursor = CursorRestore::at(screen - 60, 200);
+    let applied = Arc::new(Mutex::new(Vec::new()));
+    let seen = applied.clone();
     let sender = thread::spawn(move || {
         let window = wait_for("VoiceBridgeMenu");
         assert_ne!(window, 0, "окно меню не появилось");
-        for (n, &key) in keys.iter().enumerate() {
-            if n > 0 {
-                thread::sleep(Duration::from_millis(60));
-            }
+        for &key in keys {
             post_key(window, key, 0);
         }
         let opened = wait_sub(true);
         if widen {
-            // применение настройки и перестройка: барьер — окно вернулось к ожиданию сообщений
-            thread::sleep(Duration::from_millis(100));
+            // применение настройки и перестройка: ждём применения, затем барьер — окно
+            // вернулось к ожиданию сообщений
+            wait_until(Duration::from_secs(5), || !seen.lock().unwrap().is_empty());
             // SAFETY: сообщение без указателей своему окну.
             unsafe { SendMessageW(window as *mut _, WM_NULL, 0, 0) };
         }
@@ -436,9 +495,9 @@ fn drive_at_right_edge(keys: &'static [u16], widen: bool) -> Option<LeftMenu> {
         post_key(window, VK_ESCAPE, 0);
         (opened, after_right)
     });
-    let mut applied = Vec::new();
+    let log = applied.clone();
     let mut apply = |command: TrayCommand| {
-        applied.push(command.clone());
+        log.lock().unwrap().push(command.clone());
         let mut next = state();
         if widen {
             next.devices =
@@ -451,6 +510,7 @@ fn drive_at_right_edge(keys: &'static [u16], widen: bool) -> Option<LeftMenu> {
     };
     let outcome = show_menu(null_mut(), &state(), MenuOrigin::Pointer, false, &mut apply);
     let (opened, after_right) = sender.join().unwrap();
+    let applied = applied.lock().unwrap().clone();
     Some(LeftMenu {
         opened,
         after_right,
@@ -511,6 +571,7 @@ fn submenu_side_survives_a_rebuild_that_changes_its_width() {
 #[test]
 fn held_enter_does_not_toggle_the_item_again() {
     let _turn = foreground();
+    require_no_modifiers();
     let _cursor = CursorRestore::at_safe_menu_origin();
     let sender = thread::spawn(|| {
         let window = wait_for("VoiceBridgeMenu");

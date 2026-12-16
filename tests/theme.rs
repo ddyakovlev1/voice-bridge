@@ -28,7 +28,15 @@ fn tokens_match_black_oranje_tokens_json() {
     assert_eq!(theme::RADIUS_SM, 6);
     assert_eq!(theme::RADIUS_MD, 10);
     assert_eq!(theme::MENU_ITEM_HEIGHT, 30);
-    assert_eq!(theme::MENU_ARROW_COLUMN, 16);
+    // чернила шеврона на сетке значка 24: x 9–15
+    assert_eq!(
+        (
+            theme::MENU_ARROW_GRID,
+            theme::MENU_ARROW_INK_LEFT,
+            theme::MENU_ARROW_INK_RIGHT
+        ),
+        (24, 9, 15)
+    );
 }
 
 #[test]

@@ -54,7 +54,7 @@ Your voice is never sent anywhere. The app itself contains no network code: you 
 - **Cleanup without a second neural network.** Rules remove hesitation sounds, filler words and repeats, and fix commas, spaces and capitalization. The meaning is not rewritten.
 - **Types into any field.** Unicode via `SendInput`, so emoji and Cyrillic survive. A space follows the text, so you can dictate the next phrase right away. If no text field has focus (on the desktop, for example), the window runs as administrator or input is blocked, the text goes to the clipboard and a “Copied, Ctrl+V” pill appears.
 - **Custom menu and indicator.** Dark theme, own windows, DPI-aware. Animations are turned off together with Windows animations.
-- **Numbered menu with keyboard control.** Each item has a number on the left: press a digit to highlight it, Enter to choose. Applying a setting, ticking a checkbox or opening a submenu keeps the menu open; it closes on a second click on the tray icon, a click outside, Esc in the root or pressing the menu key again.
+- **Numbered menu with keyboard control.** Each item has a number on the left: press a digit to highlight it, Enter or the same digit again to choose. Applying a setting, ticking a checkbox or opening a submenu keeps the menu open; it closes on a second click on the tray icon, a click outside, Esc in the root or pressing the menu key again.
 - **Your own menu key.** Settings holds "Dictation key…" and "Menu key…" (a key or combination; not set by default). The menu can also be opened from the keyboard: Win+B → Enter on the tray icon.
 - **Memory mode.** “Keep the model loaded” gives a fast start and takes about 300 MB of RAM. “Unload when idle” leaves about 40 MB after 10 minutes without dictation.
 - **Command line.** `voice-bridge.exe --transcribe file.wav` recognizes a recording and prints the cleaned text.
@@ -107,7 +107,7 @@ If the file is deleted or damaged, the app does not crash: it uses the defaults 
 
 ## Tray settings
 
-Each menu item has a number on the left: press a digit to highlight it, `Enter` to choose. Two-digit numbers are typed as two digits within a second. Applying a setting or ticking a checkbox keeps the menu open.
+Each menu item has a number on the left: press a digit to highlight it, `Enter` or the same digit again to choose it (a submenu item opens it; `Esc` steps back). Two-digit numbers are typed as two digits within a second. Applying a setting or ticking a checkbox keeps the menu open.
 
 | Menu item | What it does |
 |---|---|
