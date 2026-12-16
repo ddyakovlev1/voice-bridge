@@ -25,7 +25,7 @@ fn foreground() -> MutexGuard<'static, ()> {
 }
 
 /// Удерживает курсор у левого верхнего угла меню: реальные WM_MOUSEMOVE не сбивают клавиши.
-struct CursorRestore(POINT);
+struct CursorRestore(Option<POINT>);
 
 impl CursorRestore {
     fn at_safe_menu_origin() -> CursorRestore {
@@ -36,7 +36,8 @@ impl CursorRestore {
         let mut previous = POINT { x: 0, y: 0 };
         // SAFETY: указатель возвращается в прежнюю точку при уничтожении guard.
         let read = unsafe { GetCursorPos(&mut previous) };
-        let restore = CursorRestore(previous);
+        // прежняя точка неизвестна — при уничтожении курсор не трогаем
+        let restore = CursorRestore((read != 0).then_some(previous));
         // курсор — удобство, а не условие: на заблокированном экране его не сдвинуть, и это
         // не повод ронять тест
         if read == 0 || unsafe { SetCursorPos(x, y) } == 0 {
@@ -49,7 +50,9 @@ impl CursorRestore {
 impl Drop for CursorRestore {
     fn drop(&mut self) {
         // SAFETY: восстанавливаем экранную позицию, сохранённую при создании guard.
-        unsafe { SetCursorPos(self.0.x, self.0.y) };
+        if let Some(point) = self.0 {
+            unsafe { SetCursorPos(point.x, point.y) };
+        }
     }
 }
 
@@ -123,17 +126,19 @@ fn wait_until(limit: Duration, mut condition: impl FnMut() -> bool) -> bool {
     }
 }
 
+/// Зажат ли сейчас Ctrl, Alt, Win или Shift.
+fn modifier_held() -> bool {
+    [VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN, VK_SHIFT]
+        .into_iter()
+        // SAFETY: простой запрос состояния клавиши.
+        .any(|key| unsafe { GetAsyncKeyState(key as i32) } < 0)
+}
+
 /// Меню читает Ctrl/Alt/Win/Shift у системы и с ними цифры не выбирает: зажатый модификатор
 /// (пользователь за машиной) ждём недолго, иначе тест честно говорит о причине.
 fn require_no_modifiers() {
-    let held = || {
-        [VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN, VK_SHIFT]
-            .into_iter()
-            // SAFETY: простой запрос состояния клавиши.
-            .any(|key| unsafe { GetAsyncKeyState(key as i32) } < 0)
-    };
     assert!(
-        wait_until(Duration::from_secs(5), || !held()),
+        wait_until(Duration::from_secs(5), || !modifier_held()),
         "зажат Ctrl, Alt, Win или Shift: отпустите его на время теста меню"
     );
 }
@@ -192,6 +197,9 @@ const KEY_5: u16 = 0x35;
 /// Чем кончился прогон меню.
 struct Run {
     outcome: MenuOutcome,
+    /// Пока шли клавиши, пользователь зажимал Ctrl, Alt, Win или Shift: меню читает их у системы
+    /// и цифры с ними не выбирает, так что прогон ничего не доказывает.
+    disturbed: bool,
     /// Что меню применило, не закрываясь.
     applied: Vec<TrayCommand>,
     /// Было ли меню открыто после `keys` и применения `applied` настроек.
@@ -212,6 +220,29 @@ fn drive_opened(
     settings: usize,
     closing: &'static [u16],
 ) -> Run {
+    // Модификатор, зажатый пользователем посреди прогона, меню видит у системы: прогон не
+    // считается. Повторяем и говорим об этом вслух; проверки не ослаблены.
+    const ATTEMPTS: usize = 5;
+    for attempt in 1..=ATTEMPTS {
+        let run = drive_once(from_keyboard, keys, settings, closing);
+        if !run.disturbed {
+            return run;
+        }
+        eprintln!(
+            "прогон {attempt}/{ATTEMPTS}: во время клавиш был зажат Ctrl, Alt, Win или Shift, повтор"
+        );
+    }
+    panic!(
+        "за {ATTEMPTS} прогонов Ctrl, Alt, Win или Shift был зажат во время клавиш: отпустите их на время теста меню"
+    );
+}
+
+fn drive_once(
+    from_keyboard: bool,
+    keys: &'static [u16],
+    settings: usize,
+    closing: &'static [u16],
+) -> Run {
     let _turn = foreground();
     require_no_modifiers();
     let _cursor = CursorRestore::at_safe_menu_origin();
@@ -226,8 +257,10 @@ fn drive_opened(
                 post_key(window, key, 0);
             }
         };
+        let mut disturbed = modifier_held();
         post(keys);
         wait_until(Duration::from_secs(5), || {
+            disturbed |= modifier_held();
             seen.lock().unwrap().len() >= settings
         });
         // После применения настройки меню перестраивается в том же проходе цикла; отправленное
@@ -237,12 +270,13 @@ fn drive_opened(
         unsafe { SendMessageW(window as *mut _, WM_NULL, 0, 0) };
         // Закрывшие меню клавиши исчезают окном быстро; открытым оно остаётся весь срок.
         let open = !wait_until(Duration::from_millis(300), || {
+            disturbed |= modifier_held();
             // SAFETY: проверка своего окна; уничтоженное даёт 0.
             let visible = unsafe { IsWindowVisible(window as *mut _) };
             visible == 0
         });
         post(closing);
-        open
+        (open, disturbed)
     });
     let mut current = state();
     let log = applied.clone();
@@ -264,10 +298,11 @@ fn drive_opened(
         from_keyboard,
         &mut apply,
     );
-    let open_after_keys = sender.join().unwrap();
+    let (open_after_keys, disturbed) = sender.join().unwrap();
     let applied = applied.lock().unwrap().clone();
     Run {
         outcome,
+        disturbed,
         applied,
         open_after_keys,
     }

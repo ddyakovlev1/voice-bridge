@@ -566,7 +566,13 @@ impl Session {
         }
         if let Some(digit) = digit_of(vk) {
             // автоповтор зажатой цифры не считается повтором: иначе удержание было бы рядом Enter
-            if !modified && !repeat {
+            if repeat {
+                return;
+            }
+            // цифра с модификатором пункт не выбирает и рвёт цепочку повторов
+            if modified {
+                self.numbers.reset();
+            } else {
                 self.on_digit(digit);
             }
             return;
@@ -738,7 +744,13 @@ unsafe extern "system" fn window_proc(
             });
             0
         }
-        WM_KEYDOWN => {
+        // Alt зажат — приходит WM_SYSKEYDOWN: цифра с Alt обрабатывается так же, как с Ctrl
+        // остальные Alt-сочетания (Alt+F4, Alt+Пробел) остаются системе
+        WM_SYSKEYDOWN if digit_of(wparam as u16).is_none() => unsafe {
+            // SAFETY: обычная обработка сообщения системой.
+            DefWindowProcW(window, message, wparam, lparam)
+        },
+        WM_KEYDOWN | WM_SYSKEYDOWN => {
             // бит 30 lParam — клавиша уже была нажата: автоповтор
             let repeat = lparam & (1 << 30) != 0;
             let modified = [VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN, VK_SHIFT]
@@ -1185,9 +1197,15 @@ mod tests {
     #[test]
     fn modified_or_auto_repeated_digit_is_not_a_repeat() {
         let mut s = session_for(&state());
+        // «3, Alt+3, 3» и «3, Ctrl+3, 3»: цифра с модификатором рвёт повтор, третья — подсветка
+        for _ in 0..2 {
+            s.on_key_event(KEY_3, false, false);
+            s.on_key_event(KEY_3, false, true);
+            s.on_key_event(KEY_3, false, false);
+            assert_eq!(s.pending, None, "цифра с модификатором рвёт повтор");
+            s.numbers.reset();
+        }
         s.on_key_event(KEY_3, false, false);
-        s.on_key_event(KEY_3, false, true);
-        assert_eq!(s.pending, None, "цифра с модификатором");
         s.on_key_event(KEY_3, true, false);
         s.on_key_event(KEY_3, true, false);
         assert_eq!(s.pending, None, "автоповтор зажатой цифры");
@@ -1273,22 +1291,34 @@ mod tests {
 
     #[test]
     fn rebuild_requested_while_session_is_busy_is_kept_and_done_later() {
-        let cell = RefCell::new(Some(session_for(&state())));
-        let before = cell.borrow().as_ref().unwrap().root.panel.width;
+        // открыто подменю «Настройки»: в нём подписи клавиш, от которых зависит ширина
+        let mut opened = session_for(&state());
+        press(&mut opened, &[0x35, VK_RETURN]);
+        let before = opened.sub.as_ref().unwrap().1.panel.width;
+        let cell = RefCell::new(Some(opened));
         let mut long = state();
         long.hotkey = "Ctrl + Alt + Shift + Пробел".into();
         long.menu_hotkey = Some("Ctrl + Alt + Shift + Правая кнопка мыши".into());
+        long.autostart = true;
         let mut later = None;
         {
             // вложенное сообщение во время вызова Win32: сессия занята
             let _busy = cell.borrow_mut();
             let mut another = state();
-            another.autostart = true;
+            another.language = crate::lang::Language::En;
             rebuild_or_defer(&cell, &mut later, Some(another));
             rebuild_or_defer(&cell, &mut later, Some(long.clone()));
             assert!(later.is_some(), "перестройка отложена, не потеряна");
         }
-        assert_eq!(cell.borrow().as_ref().unwrap().root.panel.width, before);
+        {
+            let slot = cell.borrow();
+            let session = slot.as_ref().unwrap();
+            assert_eq!(session.sub.as_ref().unwrap().1.panel.width, before);
+            assert!(
+                !session.root.panel.entries[2].checked,
+                "пока не перестроено"
+            );
+        }
         // освободилось — следующая проверка цикла выполняет самое новое состояние
         rebuild_or_defer(&cell, &mut later, None);
         assert!(later.is_none());
@@ -1299,7 +1329,23 @@ mod tests {
             entries(&long).len(),
             "меню перестроено"
         );
-        assert!(session.root.panel.entries[2].checked == long.autostart);
+        assert!(
+            session.root.panel.entries[2].checked,
+            "автозапуск из нового состояния"
+        );
+        let (_, level) = session.sub.as_ref().expect("подменю осталось открытым");
+        assert!(level.panel.width > before, "подменю стало шире");
+        let hints: Vec<_> = level
+            .panel
+            .entries
+            .iter()
+            .filter_map(|e| e.hint.clone())
+            .collect();
+        assert_eq!(
+            hints,
+            [long.hotkey.clone(), long.menu_hotkey.clone().unwrap()],
+            "подписи из нового состояния видны в панели"
+        );
         assert_eq!(session.done, None, "перестройка меню не закрывает");
     }
 
