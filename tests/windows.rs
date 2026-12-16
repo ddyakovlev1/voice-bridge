@@ -131,7 +131,9 @@ fn modifier_held() -> bool {
     [VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN, VK_SHIFT]
         .into_iter()
         // SAFETY: простой запрос состояния клавиши.
-        .any(|key| unsafe { GetAsyncKeyState(key as i32) } < 0)
+        // младший бит — «нажималась с прошлого запроса»: короткое касание между опросами
+        // не проскакивает
+        .any(|key| unsafe { GetAsyncKeyState(key as i32) } as u16 & 0x8001 != 0)
 }
 
 /// Меню читает Ctrl/Alt/Win/Shift у системы и с ними цифры не выбирает: зажатый модификатор
@@ -197,6 +199,8 @@ const KEY_5: u16 = 0x35;
 /// Чем кончился прогон меню.
 struct Run {
     outcome: MenuOutcome,
+    /// Меню само не закрылось за срок: отправитель закрыл его Esc, чтобы тест не завис.
+    forced_close: bool,
     /// Пока шли клавиши, пользователь зажимал Ctrl, Alt, Win или Shift: меню читает их у системы
     /// и цифры с ними не выбирает, так что прогон ничего не доказывает.
     disturbed: bool,
@@ -213,6 +217,9 @@ fn drive(keys: &'static [u16], settings: usize, closing: &'static [u16]) -> Run 
     drive_opened(false, keys, settings, closing)
 }
 
+/// Сколько меню может оставаться открытым после всех клавиш, прежде чем его закроют силой.
+const CLOSE_LIMIT: Duration = Duration::from_secs(3);
+
 /// То же, что [`drive`], но меню открыто с клавиатуры (`from_keyboard`).
 fn drive_opened(
     from_keyboard: bool,
@@ -226,6 +233,11 @@ fn drive_opened(
     for attempt in 1..=ATTEMPTS {
         let run = drive_once(from_keyboard, keys, settings, closing);
         if !run.disturbed {
+            assert!(
+                !run.forced_close,
+                "меню не закрылось само за {} с после клавиш {keys:?} и закрыто Esc",
+                CLOSE_LIMIT.as_secs()
+            );
             return run;
         }
         eprintln!(
@@ -276,7 +288,25 @@ fn drive_once(
             visible == 0
         });
         post(closing);
-        (open, disturbed)
+        // Меню, которое клавиши не закрыли (цифры с зажатым модификатором ничего не выбирают),
+        // закрывается Esc: цикл меню не ждёт без срока. Esc модификатор не мешает.
+        let mut forced_close = false;
+        let end = Instant::now() + CLOSE_LIMIT;
+        let hidden = |window: isize| unsafe { IsWindowVisible(window as *mut _) } == 0;
+        while !wait_until(Duration::from_millis(100), || {
+            disturbed |= modifier_held();
+            hidden(window)
+        }) {
+            if Instant::now() > end + CLOSE_LIMIT {
+                break;
+            }
+            if Instant::now() > end {
+                forced_close = true;
+                post_key(window, VK_ESCAPE, 0);
+                post_key(window, VK_ESCAPE, 0);
+            }
+        }
+        (open, disturbed, forced_close)
     });
     let mut current = state();
     let log = applied.clone();
@@ -298,10 +328,11 @@ fn drive_once(
         from_keyboard,
         &mut apply,
     );
-    let (open_after_keys, disturbed) = sender.join().unwrap();
+    let (open_after_keys, disturbed, forced_close) = sender.join().unwrap();
     let applied = applied.lock().unwrap().clone();
     Run {
         outcome,
+        forced_close,
         disturbed,
         applied,
         open_after_keys,
