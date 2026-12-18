@@ -9,9 +9,9 @@
 
 - Установка модели и `onnxruntime.dll` в `dist\` (один раз): `powershell -ExecutionPolicy Bypass -File setup.ps1`
 - Сборка release, exe кладётся в `dist\`: `powershell -ExecutionPolicy Bypass -File build.ps1`
-- Полная проверка (172 теста): `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test`
+- Полная проверка Windows (193 теста, включая скриншоты и `transcribe`): `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test`
 - Один тестовый файл (есть `app cleanup config focus hotkey icons language screens theme transcribe windows`): `cargo test --test hotkey`
-- Распознать wav (у exe нет консоли, вывод читается только так): `Start-Process -Wait -NoNewWindow -RedirectStandardOutput out.txt -FilePath .\dist\voice-bridge.exe -ArgumentList '--transcribe','файл.wav'`
+- Распознать существующий wav (у exe нет консоли, вывод читается только так; модель и dll должны быть установлены): `Start-Process -Wait -NoNewWindow -RedirectStandardOutput .\out.txt -FilePath .\dist\voice-bridge.exe -ArgumentList '--transcribe','.\tests\fixtures\privet-16k-mono.wav'`
 - Android, сборка release-APK в `dist\voice-bridge.apk` (модель из `dist\model` — сначала `setup.ps1`): `powershell -ExecutionPolicy Bypass -File build-android.ps1`
 - Android, JVM-тесты (304 = 152 × debug/release): `cd android; .\gradlew.bat test`
 - Android, инструментальные тесты (53, нужен запущенный эмулятор): `cd android; .\gradlew.bat connectedDebugAndroidTest`. Два полных прогона подряд — 53/53. Если что-то упало — перепроверить классом: `-Pandroid.testInstrumentationRunnerArguments.class=io.github.ddyakovlev1.voicebridge.service.ButtonStatesTest` (подставить класс). Эмулятор после долгой работы может завалить 10 тестов сразу — перезапуск с `-wipe-data`
@@ -23,13 +23,19 @@
 ## Где что
 
 - `src/main.rs` — без аргументов `app::run()`, с `--transcribe <wav>` разовое распознавание и выход.
-- `src/app/mod.rs` — окно-диспетчер, события хука и рабочей нити, таймеры, запись; `src/app/worker.rs` — нить с моделью, выгрузка в простое, печать текста.
-- `src/hook/mod.rs` — низкоуровневые хуки клавиатуры и мыши в своей нити; `src/hotkey/mod.rs` — чистая логика жеста (`Recognizer`), `src/hotkey/combo.rs` — `ComboTrigger` (клавиша меню), без Win32.
+- `src/app/mod.rs` — окно-диспетчер, события хука и рабочей нити, таймеры, запись; начальные правила игнорирования передаются в `Hook::install`; переключатель до перезагрузки пишет только volatile-значение реестра, а выбор программ после закрытия меню сохраняется в `settings.json` и сразу обновляет хук. `src/app/worker.rs` — нить с моделью, выгрузка в простое, печать текста.
+- `src/hook/mod.rs` — низкоуровневые хуки клавиатуры и мыши в своей нити; `Suppressor` фильтрует события до `Recognizer`, но не глотает ввод приложения, и работает только в простое; `Hook::set_ignore` обновляет правила на лету. `src/hotkey/mod.rs` — чистая логика жеста (`Recognizer`), `src/hotkey/combo.rs` — `ComboTrigger` (клавиша меню), который продолжает видеть события независимо от фильтра.
 - `src/asr/mod.rs` — `Engine` (энкодер, декодер, joint); `src/asr/runtime.rs` — загрузка dll и сессии; `src/asr/features.rs` — мел-признаки; `src/asr/chunks.rs` — нарезка длинной записи.
 - `src/cleanup.rs` — очистка текста правилами; `src/inject/mod.rs` — `SendInput` и буфер обмена; `src/audio/mod.rs` — микрофон.
-- `src/config.rs` — `settings.json` рядом с exe, типы клавиш; `src/autostart/mod.rs` — ключ реестра `Run`.
-- `src/theme`, `src/icons`, `src/overlay`, `src/tray` — собственная отрисовка индикатора, меню и значка; `src/tray/menu.rs` — пункты, `NumberInput` (номера), отрисовка; `src/app/mod.rs` и `src/tray/mod.rs` — значок трея `NOTIFYICON_VERSION_4` (`NIN_SELECT`, `NIN_KEYSELECT`, `WM_CONTEXTMENU`), меню у значка или у курсора.
-- `tests/transcribe.rs` — сквозной тест через exe; `tests/fixtures/privet-16k-mono.wav` — образец (его же берут тесты Android).
+- `src/config.rs` — `settings.json` рядом с exe, типы клавиш; `ignored_apps` — список нормализованных путей exe, старый JSON или неверный тип этого поля дают пустой список, не сбрасывая остальные корректные поля. `src/autostart/mod.rs` — ключ реестра `Run`.
+- `src/ignore/mod.rs` — `Rules`, нормализация пути через `app_key`, `foreground_key` (свой процесс не игнорируется; при недоступном процессе возвращается `None`) и `Suppressor` (только новые нажатия в простое; отпускание снимает подавление, колесо не запоминается).
+- `ignore::until_reboot()` / `set_until_reboot()` — volatile-значение `IgnoreHotkeyUntilReboot` (`REG_DWORD`) в `HKCU\Software\VoiceBridge`; Windows удаляет его при перезагрузке, `settings.json` его не хранит.
+- `ignore::catalog()` — собирает существующие exe из ярлыков Start Menu пользователя и компьютера, `Uninstall` (`DisplayName`/`DisplayIcon`) в HKCU/HKLM/WOW6432Node, `App Paths` в HKCU/HKLM и видимых окон; дедупликация по нормализованному пути, имя в порядке приоритета ярлык → Uninstall → App Paths → запущенное приложение; ошибки источников дают частичный список.
+- `src/theme`, `src/icons`, `src/overlay`, `src/tray` — собственная отрисовка индикатора, меню и значка; `src/tray/menu.rs` — пункты и раскладка меню, `NumberInput` (номера); `src/tray/apps.rs` — окно выбора программ (до 8 строк, клавиатура/колесо/мышь, закрытие по Esc или клику вне окна), `src/tray/mod.rs` — `pick_ignored_apps` и чистый предпросмотр `ignore_apps_preview`.
+- `src/tray/menu.rs` — корень: «Микрофон» 1, «Режим памяти» 2, автозапуск 3, язык 4, «Настройки» 5 (горячие клавиши диктовки и меню), «Игнорирование нажатий» 6, разделитель, «Выход» 7.
+- `src/tray/window.rs` — цикл и выбор в меню: повтор номера работает как Enter; toggle срабатывает и при уже стоящей галочке и оставляет меню открытым; выбор программ закрывает меню до открытия окна; `take_foreground`, `monitor_at`, `fit_in_work` также нужны `src/tray/apps.rs`.
+- `src/app/mod.rs` и `src/tray/mod.rs` — значок трея `NOTIFYICON_VERSION_4` (`NIN_SELECT`, `NIN_KEYSELECT`, `WM_CONTEXTMENU`), меню у значка или у курсора.
+- `tests/transcribe.rs` — сквозной тест через exe; `tests/fixtures/privet-16k-mono.wav` — образец (его же берут тесты Android); `tests/screens.rs` — снимки меню и окна выбора программ, включая пустой и прокрученный списки.
 - Android (`android/app/src/main/java/io/github/ddyakovlev1/voicebridge/`, далее `…/`; поток данных — `docs/architecture.md`, раздел «Android»):
 - `…/service/DictationService.kt` — служба специальных возможностей: фокус поля, окно кнопки, запись, исполнение команд, вставка (`TextInserter.kt`: подсказку поля, отданную как текст, `FieldText` считает пустым полем), вибрация при нажатии; `RecognitionWorker.kt` — нить с моделью.
 - `…/dictation/` — чистые автоматы без `android.*`: `GestureController` (жест; мгновенный, запись с касания, окно перетаскивания `DRAG_WINDOW_MS` = 250 мс, вид записи — с `revealAt()` после окна), `DictationMachine` (состояния кнопки, выход — `Command`).
@@ -42,11 +48,12 @@
 
 ## Подводные камни
 
-- Тулчейн Rust `windows-gnu` без gcc, windres, cmake: крейты с C-сборкой, `windows-link`/raw-dylib и ресурсы (иконка, манифест) не собираются. Иконку и DPI задавать в рантайме; Win32 брать из `windows-sys 0.59`, нужные модули включать в `features` в `Cargo.toml`.
+- Тулчейн Rust `windows-gnu` без gcc, windres, cmake: крейты с C-сборкой, `windows-link`/raw-dylib и ресурсы (иконка, манифест) не собираются. Иконку и DPI задавать в рантайме; Win32 брать из `windows-sys 0.59`, нужные модули включать в `features` в `Cargo.toml`; для каталога программ не убирать `Win32_System_Environment` (раскрытие переменных в `DisplayIcon`) и `Win32_System_Com` (ярлыки `.lnk`).
 - `ort` подключён без `load-dynamic`, dll грузится своим кодом через `ort::set_api` (`docs/adr/0003-ort-bez-load-dynamic-cherez-set-api.md`); набор функций не менять. `onnxruntime.dll` грузить только по абсолютному пути от `current_exe()`: в System32 лежит чужая старая.
 - Все пути (`settings.json`, `model\`, dll) считаются от `current_exe()`, не от текущего каталога.
 - Тесты `transcribe` падают, пока `dist\model` и `dist\onnxruntime.dll` не поставлены `setup.ps1`.
-- Настоящий `settings.json` рядом с рабочим exe (создаётся при первом запуске) и ключ реестра `HKCU\...\Run` при проверках не трогать. `autostart::refresh()` на старте переписывает запись `Run` на путь любой запущенной копии — запускать копию exe из другой папки.
+- Настоящий `settings.json` рядом с рабочим exe, `HKCU\...\Run` и `HKCU\Software\VoiceBridge` (volatile-флаг `IgnoreHotkeyUntilReboot`) при проверках не трогать; тест флага использует отдельный PID-ключ и удаляет его.
+- Если в системе уже запущен рабочий `dist\voice-bridge.exe`, мьютекс `VoiceBridge.SingleInstance` завершает вторую копию без окна, а `autostart::refresh()` переписывает `HKCU\...\Run` на путь запущенной копии — не запускать exe из других папок в проверках.
 - Хуки и синтетический ввод в чужие окна не проверять. Тесты `tests/windows.rs` управляют только своими окнами.
 - Фокус меню, открытого с клавиатуры, при отказе `SetForegroundWindow` добирается синтетическим Alt из `src/tray/window.rs` — единственное исключение из «SendInput только в inject» (записано в `docs/architecture.md`).
 - Запущенный `dist\voice-bridge.exe` блокирует копирование: `build.ps1` упадёт, пока программа в трее не закрыта.

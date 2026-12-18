@@ -116,14 +116,14 @@ impl Recognizer {
 Чистая логика `Recognizer` не меняется.
 
 ### `src/hook/mod.rs`
-- `Hook::set_ignore(&self, rules: crate::ignore::Rules)` — шлёт `Command::SetIgnore(rules)` (тем же путём `mpsc` + `PostThreadMessageW`, что остальные команды).
-- `State` хранит `ignore: Rules` (по умолчанию `Rules::default()`) и `suppressor: Suppressor`.
+- `Hook::install(hotkey: Hotkey, initial_ignore: crate::ignore::Rules, sink: impl Fn(HookEvent) + Send + 'static) -> io::Result<Hook>` — начальные правила передаются в нить хуков и кладутся в `State` до установки хуков и обработки первого события; `Hook::set_ignore(&self, rules: crate::ignore::Rules)` остаётся для изменений на лету и шлёт `Command::SetIgnore(rules)` (тем же путём `mpsc` + `PostThreadMessageW`, что остальные команды).
+- `State` хранит `ignore: Rules` и `suppressor: Suppressor`.
 - В `State::input` до `self.dictation_input(event, &mut actions)`:
   - вызвать `suppressor.intercept(input, down, recognizer.is_idle(), recognizer.uses(input), &ignore, || foreground_key().is_some_and(|k| ignore.ignores_key(&k)))` (аккуратно развести заимствования полей `State`; closure вызывается только по правилам `intercept`);
   - если `true` — не передавать событие в `dictation_input` и `swallow = false`; `actions` от диктовки пусты;
   - `ComboTrigger` клавиши меню продолжает получать события как раньше, независимо от подавления диктовки;
   - `Command::SetIgnore(rules)` обновляет `state.ignore`; `suppressor` не очищается (зажатые клавиши остаются подавленными до своего `up`); `Command::SetHotkey`/`Reset` не ломают `suppressor`.
-- `Hook::install` сигнатуру не меняет; приложение вызывает `set_ignore` после создания `App`.
+- `Hook::install(hotkey, initial_ignore, sink)` получает начальные правила; приложение вычисляет `Rules { until_reboot: ignore::until_reboot(), apps: settings.ignored_apps.clone() }` до установки хука и передаёт их в `install`; отдельный `set_ignore` при старте не нужен, он используется для изменений на лету.
 
 ### `src/tray/mod.rs`, `src/tray/menu.rs`, `src/tray/window.rs`
 - `TrayCommand` новые варианты: `ToggleIgnoreHotkey`, `OpenIgnoredApps`.
@@ -153,7 +153,7 @@ pub fn preview(programs: &[Program], selected: &[String], hover: Option<usize>, 
 - Модель строк (чистая, тестируемая): строки = каталог (в его порядке) + сохранённые ключи, которых нет в каталоге, в конце с именем `ignore::app_name(key)` и `checked = true`; у каждой строки `name`, `key`, `checked`. Переключение меняет `checked`; итог — ключи отмеченных строк, отсортированные по ключу и без дублей. Подсветка/`first`/прокрутка: в окне до 8 строк; стрелки вверх/вниз, PageUp/PageDown (±8), Home/End; колесо ±3 строки; подсветка всегда в пределах `[first, first + 8)`. Enter/Пробел/клик по строке переключают; Esc/клик вне/потеря активации/захвата закрывают; возвращается итог.
 
 ### `src/app/mod.rs`
-- `App` новое поле `ignore_until_reboot: bool`; при старте `let ignore_until_reboot = ignore::until_reboot();`, после сборки `App` — `app.hook.set_ignore(app.ignore_rules())` рядом с `set_menu_hotkey`.
+- `App` новое поле `ignore_until_reboot: bool`; при старте `let ignore_until_reboot = ignore::until_reboot();`, `let initial_ignore = ignore::Rules { until_reboot: ignore_until_reboot, apps: settings.ignored_apps.clone() };` и `Hook::install(settings.hotkey.clone(), initial_ignore, sink)` до сборки `App`; остальные команды хуку ставятся после сборки как раньше.
 - `impl App { fn ignore_rules(&self) -> ignore::Rules { Rules { until_reboot: self.ignore_until_reboot, apps: self.settings.ignored_apps.clone() } } }`.
 - `menu_state` заполняет `ignore_until_reboot: app.ignore_until_reboot`, `ignored_apps: app.settings.ignored_apps.len()`.
 - `App::on_command`:
@@ -176,4 +176,5 @@ pub fn preview(programs: &[Program], selected: &[String], hover: Option<usize>, 
 
 ## Что построили таски
 
-- (заполняется после тасков)
+- T01: `Rules`, `app_key`, `app_name`, `catalog`, `foreground_key`, `Suppressor::intercept`, `Hook::set_ignore(Rules)`, `tray::pick_ignored_apps(...) -> Vec<String>`, `tray::ignore_apps_preview(...) -> Canvas`; `Settings.ignored_apps`, `TrayCommand::{ToggleIgnoreHotkey, OpenIgnoredApps}`, `TrayCommand::is_toggle`, поля `MenuState::{ignore_until_reboot, ignored_apps}`.
+- F1: `Hook::install(hotkey, initial_ignore: Rules, sink) -> io::Result<Hook>` — начальные правила ставятся в `State` до установки хуков и первого события; `set_ignore` остаётся для изменений на лету.
