@@ -82,10 +82,14 @@ pub struct Hook {
 
 impl Hook {
     /// `sink` вызывается в нити хука и должен возвращаться сразу.
-    pub fn install(hotkey: Hotkey, sink: impl Fn(HookEvent) + Send + 'static) -> io::Result<Hook> {
+    pub fn install(
+        hotkey: Hotkey,
+        initial_ignore: Rules,
+        sink: impl Fn(HookEvent) + Send + 'static,
+    ) -> io::Result<Hook> {
         let (commands, inbox) = mpsc::channel();
         let (ready, installed) = mpsc::channel();
-        thread::spawn(move || run(hotkey, Box::new(sink), inbox, ready));
+        thread::spawn(move || run(hotkey, initial_ignore, Box::new(sink), inbox, ready));
         let thread_id = installed
             .recv()
             .map_err(|_| io::Error::other("нить хуков не запустилась"))??;
@@ -131,19 +135,14 @@ impl Hook {
     }
 }
 
-fn run(hotkey: Hotkey, sink: Sink, inbox: Receiver<Command>, ready: Sender<io::Result<u32>>) {
-    STATE.set(Some(State {
-        recognizer: Recognizer::new(hotkey),
-        ignore: Rules::default(),
-        suppressor: Suppressor::default(),
-        menu: None,
-        capture: None,
-        sink,
-        epoch: Instant::now(),
-        origin: (0, 0),
-        timer: 0,
-        armed: None,
-    }));
+fn run(
+    hotkey: Hotkey,
+    initial_ignore: Rules,
+    sink: Sink,
+    inbox: Receiver<Command>,
+    ready: Sender<io::Result<u32>>,
+) {
+    STATE.set(Some(State::new(hotkey, initial_ignore, sink)));
     // SAFETY: обычный цикл сообщений; процедуры хуков подходят по сигнатуре.
     unsafe {
         let mut message: MSG = std::mem::zeroed();
@@ -257,6 +256,21 @@ fn on_timer() {
 }
 
 impl State {
+    fn new(hotkey: Hotkey, ignore: Rules, sink: Sink) -> Self {
+        Self {
+            recognizer: Recognizer::new(hotkey),
+            ignore,
+            suppressor: Suppressor::default(),
+            menu: None,
+            capture: None,
+            sink,
+            epoch: Instant::now(),
+            origin: (0, 0),
+            timer: 0,
+            armed: None,
+        }
+    }
+
     /// Таймер заведён, только пока распознаватель или захват чего-то ждут.
     fn arm(&mut self) {
         let deadline = match &self.capture {
@@ -495,21 +509,14 @@ mod tests {
     use super::*;
 
     fn state() -> State {
-        State {
-            recognizer: Recognizer::new(Hotkey(vec![Input::Key(0xA3)])),
-            ignore: Rules {
+        State::new(
+            Hotkey(vec![Input::Key(0xA3)]),
+            Rules {
                 until_reboot: true,
                 ..Rules::default()
             },
-            suppressor: Suppressor::default(),
-            menu: None,
-            capture: None,
-            sink: Box::new(|_| {}),
-            epoch: Instant::now(),
-            origin: (0, 0),
-            timer: 0,
-            armed: None,
-        }
+            Box::new(|_| {}),
+        )
     }
 
     #[test]
@@ -527,5 +534,26 @@ mod tests {
             "новое нажатие принимается захватом"
         );
         assert_eq!(state.capture.as_ref().unwrap().held(), &[key]);
+    }
+
+    #[test]
+    fn first_input_uses_initial_ignore_rules() {
+        let key = Input::Key(0xA3);
+        let mut state = State::new(
+            Hotkey(vec![key]),
+            Rules {
+                until_reboot: true,
+                ..Rules::default()
+            },
+            Box::new(|_| {}),
+        );
+
+        let (swallow, actions) = state.input(key, true);
+
+        assert!(!swallow, "игнорируемое нажатие проходит в приложение");
+        assert!(
+            actions.is_empty(),
+            "первое нажатие не запускает распознаватель"
+        );
     }
 }

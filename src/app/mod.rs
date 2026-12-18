@@ -766,8 +766,12 @@ pub fn run() -> ExitCode {
         unsafe { PostMessageW(target as HWND, WM_EVENT, 0, 0) };
     };
 
+    let initial_ignore = Rules {
+        until_reboot: ignore_until_reboot,
+        apps: settings.ignored_apps.clone(),
+    };
     let from_hook = sender.clone();
-    let hook = Hook::install(settings.hotkey.clone(), move |event| {
+    let hook = Hook::install(settings.hotkey.clone(), initial_ignore, move |event| {
         if from_hook.send(Event::Hook(event)).is_ok() {
             notify();
         }
@@ -831,7 +835,6 @@ pub fn run() -> ExitCode {
         closed_by_click: None,
     };
     app.hook.set_menu_hotkey(app.settings.menu_hotkey.clone());
-    app.hook.set_ignore(app.ignore_rules());
     if first_run {
         app.tray.notify(
             TITLE,
