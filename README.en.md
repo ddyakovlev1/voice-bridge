@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ddyakovlev1/voice-bridge/releases/latest"><img src="https://img.shields.io/badge/Windows-v1.1.2-ff7a1a?style=flat-square" alt="Latest Windows release"></a>
+  <a href="https://github.com/ddyakovlev1/voice-bridge/releases/latest"><img src="https://img.shields.io/badge/Windows-v1.2.0-ff7a1a?style=flat-square" alt="Latest Windows release"></a>
   <a href="https://github.com/ddyakovlev1/voice-bridge/releases/tag/android-v1.0.3"><img src="https://img.shields.io/badge/Android-v1.0.3-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android v1.0.3"></a>
   <img src="https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078D6?style=flat-square&logo=windows&logoColor=white" alt="Windows 10/11 x64">
   <img src="https://img.shields.io/badge/Rust-2024-000000?style=flat-square&logo=rust&logoColor=white" alt="Rust 2024">
@@ -56,6 +56,7 @@ Your voice is never sent anywhere. The app itself contains no network code: you 
 - **Custom menu and indicator.** Dark theme, own windows, DPI-aware. Animations are turned off together with Windows animations.
 - **Numbered menu with keyboard control.** Each item has a number on the left: press a digit to highlight it, Enter or the same digit again to choose. Applying a setting, ticking a checkbox or opening a submenu keeps the menu open; it closes on a second click on the tray icon, a click outside, Esc in the root or pressing the menu key again.
 - **Your own menu key.** Settings holds "Dictation key…" and "Menu key…" (a key or combination; not set by default). The menu can also be opened from the keyboard: Win+B → Enter on the tray icon.
+- **Ignoring key presses.** The tray menu has an "Ignore key presses" item: ticking "Ignore" disables the dictation hotkey until the computer restarts, and "In apps…" opens a small window with a list of programs and checkboxes — the hotkey does nothing in the checked apps. The app list is stored in `settings.json`.
 - **Memory mode.** “Keep the model loaded” gives a fast start and takes about 300 MB of RAM. “Unload when idle” leaves about 40 MB after 10 minutes without dictation.
 - **Command line.** `voice-bridge.exe --transcribe file.wav` recognizes a recording and prints the cleaned text.
 
@@ -116,9 +117,10 @@ Each menu item has a number on the left: press a digit to highlight it, `Enter` 
 | **Start with Windows** | Adds or removes an entry in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. |
 | **Language** | Russian or English interface, applied at once. |
 | **Settings** | "Dictation key…" and "Menu key…" — capture a key or combination: hold and release; `Esc` cancels, `Delete` clears the menu key. A key already used for dictation is not saved. |
+| **Ignore key presses** | "Ignore" disables the dictation hotkey until the computer restarts. "In apps…" opens a window with a list of programs and checkboxes: the hotkey does nothing in the checked apps. The selection is stored in `settings.json`. |
 | **Exit** | Closes the app. |
 
-Settings are stored in `settings.json` next to the exe.
+Settings are stored in `settings.json` next to the exe, along with the chosen microphone, memory mode and ignored apps.
 
 ## Command line
 
@@ -153,7 +155,8 @@ More (in Russian): [architecture](docs/architecture.md), [decision records](docs
 | `src/cleanup.rs` | rule-based text cleanup |
 | `src/inject/` | `SendInput` and clipboard |
 | `src/audio/` | microphone via `cpal` |
-| `src/tray/`, `src/overlay/`, `src/theme/`, `src/icons/` | custom drawing of the menu, indicator and icon |
+| `src/ignore/` | key-press ignore rules, until-reboot flag and program catalog |
+| `src/tray/`, `src/overlay/`, `src/theme/`, `src/icons/` | custom drawing of the menu, app picker, indicator and icon |
 | `src/config.rs` | `settings.json` format |
 | `src/autostart/` | the `Run` registry key |
 | `tests/` | gesture, cleanup, config, end-to-end recognition, windows and pictures |
