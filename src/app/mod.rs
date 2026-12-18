@@ -29,6 +29,7 @@ use crate::autostart;
 use crate::config::{Hotkey, Settings};
 use crate::hook::{Hook, HookEvent};
 use crate::hotkey::{CaptureOutcome, conflicts};
+use crate::ignore::{self, Rules};
 use crate::lang::{self, tr};
 use crate::overlay::{Overlay, OverlayState};
 use crate::tray::{self, IconEvent, IconEvents, MenuOrigin, MenuState, Tray, TrayCommand, WM_TRAY};
@@ -78,6 +79,8 @@ struct App {
     window: HWND,
     settings: Settings,
     settings_path: PathBuf,
+    /// Временное игнорирование, сохранённое в volatile-ключе Windows.
+    ignore_until_reboot: bool,
     /// Список микрофонов, обновляется в фоне: меню не должно ждать перечисления.
     devices: Arc<Mutex<Vec<String>>>,
     tray: Tray,
@@ -117,6 +120,13 @@ fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
 }
 
 impl App {
+    fn ignore_rules(&self) -> Rules {
+        Rules {
+            until_reboot: self.ignore_until_reboot,
+            apps: self.settings.ignored_apps.clone(),
+        }
+    }
+
     fn timer(&self, id: usize, milliseconds: u32) {
         // SAFETY: таймер своего окна без процедуры.
         unsafe { SetTimer(self.window, id, milliseconds, None) };
@@ -429,6 +439,23 @@ impl App {
                     );
                 }
             }
+            TrayCommand::ToggleIgnoreHotkey => {
+                let desired = !self.ignore_until_reboot;
+                match ignore::set_until_reboot(desired) {
+                    Ok(()) => {
+                        self.ignore_until_reboot = desired;
+                        self.hook.set_ignore(self.ignore_rules());
+                    }
+                    Err(error) => self.say(
+                        format!(
+                            "{}: {error}",
+                            tr("Игнорирование не изменено", "Ignoring not changed")
+                        ),
+                        MESSAGE_TIME,
+                    ),
+                }
+            }
+            TrayCommand::OpenIgnoredApps => {}
             TrayCommand::SetMemoryMode(mode) => {
                 self.settings.memory_mode = mode;
                 let _ = self.jobs.send(Job::SetMemoryMode(mode));
@@ -495,6 +522,8 @@ fn menu_state(app: &App, devices: Vec<String>) -> MenuState {
         microphone: app.settings.microphone.clone(),
         devices,
         language: app.settings.language,
+        ignore_until_reboot: app.ignore_until_reboot,
+        ignored_apps: app.settings.ignored_apps.len(),
     }
 }
 
@@ -526,6 +555,22 @@ fn closing_click() -> bool {
     .unwrap_or(false)
 }
 
+/// Каталог строится и окно открывается вне заимствования `App`.
+fn open_ignored_apps() {
+    let Some(selected) = with_app(|app| app.settings.ignored_apps.clone()) else {
+        return;
+    };
+    let programs = ignore::catalog();
+    let picked = tray::pick_ignored_apps(&programs, &selected);
+    if picked != selected {
+        with_app(|app| {
+            app.settings.ignored_apps = picked;
+            app.hook.set_ignore(app.ignore_rules());
+            app.save();
+        });
+    }
+}
+
 /// Меню открывается вне заимствования: пока оно открыто, окно получает сообщения.
 fn open_menu(window: HWND, origin: MenuOrigin, from_keyboard: bool) {
     if MENU_OPEN.replace(true) {
@@ -555,12 +600,22 @@ fn open_menu(window: HWND, origin: MenuOrigin, from_keyboard: bool) {
             last.clone()
         };
         let outcome = tray::show_menu(window, &state, origin, from_keyboard, &mut apply);
+        let mut open_apps = false;
         with_app(|app| {
             app.closed_by_click = outcome.closed_by_click_at.map(|p| (p, Instant::now()));
             if let Some(command) = outcome.command {
-                app.on_command(command);
+                if command == TrayCommand::OpenIgnoredApps {
+                    open_apps = true;
+                } else {
+                    app.on_command(command);
+                }
             }
         });
+        if open_apps {
+            open_ignored_apps();
+        }
+        MENU_OPEN.set(false);
+        return;
     }
     MENU_OPEN.set(false);
 }
@@ -685,6 +740,7 @@ pub fn run() -> ExitCode {
     let settings_path = home.join("settings.json");
     let first_run = !settings_path.exists();
     let settings = Settings::load(&settings_path);
+    let ignore_until_reboot = ignore::until_reboot();
     lang::set(settings.language);
 
     let Some(window) = create_window() else {
@@ -757,6 +813,7 @@ pub fn run() -> ExitCode {
         tray: Tray::new(window),
         settings,
         settings_path,
+        ignore_until_reboot,
         devices,
         overlay,
         hook,
@@ -774,6 +831,7 @@ pub fn run() -> ExitCode {
         closed_by_click: None,
     };
     app.hook.set_menu_hotkey(app.settings.menu_hotkey.clone());
+    app.hook.set_ignore(app.ignore_rules());
     if first_run {
         app.tray.notify(
             TITLE,

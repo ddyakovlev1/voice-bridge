@@ -18,6 +18,7 @@ use crate::hotkey::{
     Action, Capture, CaptureOutcome, ComboTrigger, Hotkey, Input, InputEvent, MouseButton,
     Recognizer,
 };
+use crate::ignore::{Rules, Suppressor};
 use crate::inject;
 
 /// Как часто хуки ставятся заново: Windows молча снимает хук, не уложившийся в
@@ -46,6 +47,7 @@ pub enum HookEvent {
 enum Command {
     SetHotkey(Hotkey),
     SetMenuHotkey(Option<Hotkey>),
+    SetIgnore(Rules),
     /// `true` — захват клавиши меню: только клавиатура, Delete снимает назначение.
     StartCapture(bool),
     Reset,
@@ -55,6 +57,8 @@ type Sink = Box<dyn Fn(HookEvent) + Send>;
 
 struct State {
     recognizer: Recognizer,
+    ignore: Rules,
+    suppressor: Suppressor,
     /// Клавиша меню, если задана.
     menu: Option<ComboTrigger>,
     capture: Option<Capture>,
@@ -100,6 +104,11 @@ impl Hook {
         self.send(Command::SetMenuHotkey(hotkey));
     }
 
+    /// Обновляет правила игнорирования в нити хука.
+    pub fn set_ignore(&self, rules: Rules) {
+        self.send(Command::SetIgnore(rules));
+    }
+
     pub fn start_capture(&self) {
         self.send(Command::StartCapture(false));
     }
@@ -125,6 +134,8 @@ impl Hook {
 fn run(hotkey: Hotkey, sink: Sink, inbox: Receiver<Command>, ready: Sender<io::Result<u32>>) {
     STATE.set(Some(State {
         recognizer: Recognizer::new(hotkey),
+        ignore: Rules::default(),
+        suppressor: Suppressor::default(),
         menu: None,
         capture: None,
         sink,
@@ -201,6 +212,7 @@ fn on_command(command: Command) {
         match command {
             Command::SetHotkey(hotkey) => state.recognizer = Recognizer::new(hotkey),
             Command::SetMenuHotkey(hotkey) => state.menu = hotkey.map(ComboTrigger::new),
+            Command::SetIgnore(rules) => state.ignore = rules,
             Command::StartCapture(keyboard_only) => {
                 state.forget_everything();
                 let at = state.epoch.elapsed();
@@ -279,6 +291,7 @@ impl State {
     /// остаться с «зажатым», которого уже нет.
     fn forget_everything(&mut self) {
         self.recognizer.clear();
+        self.suppressor.clear();
         if let Some(menu) = &mut self.menu {
             menu.reset();
         }
@@ -294,7 +307,19 @@ impl State {
         let at = self.epoch.elapsed();
         let event = InputEvent { input, down, at };
         let mut actions = Vec::new();
-        let mut swallow = self.dictation_input(event, &mut actions);
+        let idle = self.capture.is_none() && self.recognizer.is_idle();
+        let hotkey_part = self.recognizer.uses(input);
+        let rules = &self.ignore;
+        let skip_dictation =
+            self.suppressor
+                .intercept(input, down, idle, hotkey_part, rules, || {
+                    crate::ignore::foreground_key().is_some_and(|key| rules.ignores_key(&key))
+                });
+        let mut swallow = if skip_dictation {
+            false
+        } else {
+            self.dictation_input(event, &mut actions)
+        };
         // клавиша меню видит всё, чтобы знать, что зажато, но молчит при захвате и записи
         if let (Some(menu), Input::Key(_)) = (&mut self.menu, input) {
             if down {
@@ -463,4 +488,44 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
     }
     // SAFETY: передаём событие дальше без изменений.
     unsafe { CallNextHookEx(null_mut(), code, wparam, lparam) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state() -> State {
+        State {
+            recognizer: Recognizer::new(Hotkey(vec![Input::Key(0xA3)])),
+            ignore: Rules {
+                until_reboot: true,
+                ..Rules::default()
+            },
+            suppressor: Suppressor::default(),
+            menu: None,
+            capture: None,
+            sink: Box::new(|_| {}),
+            epoch: Instant::now(),
+            origin: (0, 0),
+            timer: 0,
+            armed: None,
+        }
+    }
+
+    #[test]
+    fn capture_receives_release_of_a_suppressed_key_and_can_reassign_it() {
+        let key = Input::Key(0xA3);
+        let mut state = state();
+
+        assert!(!state.input(key, true).0, "игнорирование не глотает ввод");
+        state.forget_everything();
+        state.capture = Some(Capture::new(Duration::ZERO).ignoring([key]));
+
+        assert!(!state.input(key, false).0, "захват снимает старое нажатие");
+        assert!(
+            state.input(key, true).0,
+            "новое нажатие принимается захватом"
+        );
+        assert_eq!(state.capture.as_ref().unwrap().held(), &[key]);
+    }
 }

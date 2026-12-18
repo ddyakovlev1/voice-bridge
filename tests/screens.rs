@@ -5,6 +5,7 @@ mod common;
 
 use common::save;
 use voice_bridge::config::MemoryMode;
+use voice_bridge::ignore::Program;
 use voice_bridge::lang::Language;
 use voice_bridge::overlay::{self, BARS, Frame, OverlayState, Tone};
 use voice_bridge::theme::{self, Canvas};
@@ -22,6 +23,8 @@ fn menu_state() -> MenuState {
             "Гарнитура (USB Audio Device)".to_string(),
         ],
         language: Language::Ru,
+        ignore_until_reboot: false,
+        ignored_apps: 0,
     }
 }
 
@@ -53,8 +56,8 @@ fn frame<'a>(
 fn menu_has_fixed_item_height_and_hover_fill() {
     let state = menu_state();
     let plain = tray::menu_preview(&state, None, None, 96);
-    // 6 пунктов по 30, разделитель 1 + 2×4, поля 4 + 4, тень 24 с каждой стороны
-    assert_eq!(plain.height, 6 * 30 + 9 + 8 + 2 * 24);
+    // 7 пунктов по 30, разделитель 1 + 2×4, поля 4 + 4, тень 24 с каждой стороны
+    assert_eq!(plain.height, 7 * 30 + 9 + 8 + 2 * 24);
     assert!(plain.width >= 220 + 2 * 24);
 
     let m = 24usize;
@@ -172,14 +175,14 @@ fn menu_arrows_sit_left_of_numbers_and_point_left() {
     let image = tray::menu_preview(&state, None, None, 96);
     let m = 24usize;
     let row_top = |row: usize| {
-        if row > 5 {
-            m + 4 + 5 * 30 + 9 + (row - 6) * 30
+        if row > 6 {
+            m + 4 + 6 * 30 + 9 + (row - 7) * 30
         } else {
             m + 4 + row * 30
         }
     };
-    // 0 Микрофон, 1 Режим памяти, 3 Язык, 4 Настройки — со стрелкой; 2 и 6 — без
-    for row in [0, 1, 3, 4] {
+    // 0 Микрофон, 1 Режим памяти, 3 Язык, 4 Настройки, 5 игнор — со стрелкой; 2 и 7 — без
+    for row in [0, 1, 3, 4, 5] {
         let top = row_top(row);
         let mid = top as f32 + 14.5;
         let lit: Vec<(usize, usize)> = (top..top + 30)
@@ -209,7 +212,7 @@ fn menu_arrows_sit_left_of_numbers_and_point_left() {
         // стрелка целиком левее колонки номера
         assert!(max_x < NUMBER_COLUMN.start, "строка {row}");
     }
-    for row in [2, 6] {
+    for row in [2, 7] {
         let top = row_top(row);
         for y in top..top + 30 {
             for x in ARROW_COLUMN {
@@ -227,9 +230,9 @@ fn menu_arrows_sit_left_of_numbers_and_point_left() {
 /// и самый правый из них.
 fn number_pixels(image: &Canvas, row: usize, fill: theme::Color) -> (usize, usize) {
     let m = 24usize;
-    // разделитель (строка 5) ниже пункта: 9 вместо 30
-    let top = if row > 5 {
-        m + 4 + 5 * 30 + 9 + (row - 6) * 30
+    // разделитель (строка 6) ниже пункта: 9 вместо 30
+    let top = if row > 6 {
+        m + 4 + 6 * 30 + 9 + (row - 7) * 30
     } else {
         m + 4 + row * 30
     };
@@ -253,8 +256,8 @@ fn number_pixels(image: &Canvas, row: usize, fill: theme::Color) -> (usize, usiz
 fn menu_numbers_items_in_grey_column_right_of_arrow() {
     let state = menu_state();
     let image = tray::menu_preview(&state, None, None, 96);
-    // строки 0–4 — пункты 1–5, 6 — «Выход» (6); разделитель номера не получает
-    for row in [0, 1, 2, 3, 4, 6] {
+    // строки 0–5 — пункты 1–6, 7 — «Выход» (7); разделитель номера не получает
+    for row in [0, 1, 2, 3, 4, 5, 7] {
         let (count, right) = number_pixels(&image, row, theme::SURFACE);
         assert!(count >= 6, "у строки {row} нет номера: {count}");
         assert!(
@@ -298,6 +301,12 @@ fn menu_screens_with_submenus_at_several_scales() {
         theme::SURFACE_3,
         2,
     );
+    save(
+        "menu-ignore.png",
+        &tray::menu_preview(&state, Some(5), Some(5), 96),
+        theme::SURFACE_3,
+        2,
+    );
     let mut other = menu_state();
     other.microphone = Some("Ушедший микрофон".to_string());
     other.menu_hotkey = Some("Ctrl + Alt + M".to_string());
@@ -312,6 +321,35 @@ fn menu_screens_with_submenus_at_several_scales() {
     save(
         "menu-settings-assigned.png",
         &tray::menu_preview(&other, Some(4), Some(4), 96),
+        theme::SURFACE_3,
+        2,
+    );
+}
+
+#[test]
+fn ignored_apps_screens_include_selection_empty_and_scrolled_lists() {
+    let programs: Vec<Program> = (0..12)
+        .map(|index| Program {
+            name: format!("Программа {index}"),
+            key: format!(r"C:\Apps\program-{index:02}.exe"),
+        })
+        .collect();
+    let selected = [r"c:\apps\program-01.exe".to_string()];
+    save(
+        "ignore-apps-96.png",
+        &tray::ignore_apps_preview(&programs, &selected, Some(0), 0, 96),
+        theme::SURFACE_3,
+        2,
+    );
+    save(
+        "ignore-apps-scrolled-144.png",
+        &tray::ignore_apps_preview(&programs, &selected, Some(8), 4, 144),
+        theme::SURFACE_3,
+        1,
+    );
+    save(
+        "ignore-apps-empty.png",
+        &tray::ignore_apps_preview(&[], &[], None, 0, 96),
         theme::SURFACE_3,
         2,
     );

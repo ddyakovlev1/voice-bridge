@@ -1,5 +1,6 @@
 //! Значок в трее и его меню.
 
+mod apps;
 mod menu;
 mod window;
 
@@ -33,6 +34,8 @@ pub enum TrayCommand {
     /// Назначить клавишу, открывающую меню.
     ChangeMenuHotkey,
     ToggleAutostart,
+    ToggleIgnoreHotkey,
+    OpenIgnoredApps,
     SetMemoryMode(MemoryMode),
     SetMicrophone(Option<String>),
     SetLanguage(Language),
@@ -46,9 +49,21 @@ impl TrayCommand {
             TrayCommand::SetMicrophone(_)
             | TrayCommand::SetMemoryMode(_)
             | TrayCommand::ToggleAutostart
+            | TrayCommand::ToggleIgnoreHotkey
             | TrayCommand::SetLanguage(_) => true,
-            TrayCommand::ChangeHotkey | TrayCommand::ChangeMenuHotkey | TrayCommand::Exit => false,
+            TrayCommand::ChangeHotkey
+            | TrayCommand::ChangeMenuHotkey
+            | TrayCommand::OpenIgnoredApps
+            | TrayCommand::Exit => false,
         }
+    }
+
+    /// Команда переключает состояние и должна срабатывать даже у уже отмеченного пункта.
+    pub fn is_toggle(&self) -> bool {
+        matches!(
+            self,
+            TrayCommand::ToggleAutostart | TrayCommand::ToggleIgnoreHotkey
+        )
     }
 }
 
@@ -171,6 +186,8 @@ pub struct MenuState {
     pub microphone: Option<String>,
     pub devices: Vec<String>,
     pub language: Language,
+    pub ignore_until_reboot: bool,
+    pub ignored_apps: usize,
 }
 
 fn copy_into(target: &mut [u16], text: &str) {
@@ -279,6 +296,22 @@ pub fn menu_preview(
     dpi: i32,
 ) -> Canvas {
     menu::preview(state, hover, open, dpi)
+}
+
+/// Окно выбора программ для игнорирования нажатий.
+pub fn pick_ignored_apps(programs: &[crate::ignore::Program], selected: &[String]) -> Vec<String> {
+    apps::pick_ignored_apps(programs, selected)
+}
+
+/// Окно выбора программ без Win32 — для скриншотов и тестов.
+pub fn ignore_apps_preview(
+    programs: &[crate::ignore::Program],
+    selected: &[String],
+    hover: Option<usize>,
+    first: usize,
+    dpi: i32,
+) -> Canvas {
+    apps::preview(programs, selected, hover, first, dpi)
 }
 
 pub struct Tray {
@@ -427,6 +460,7 @@ mod tests {
             TrayCommand::SetMicrophone(Some("Гарнитура".into())),
             TrayCommand::SetMemoryMode(MemoryMode::UnloadIdle),
             TrayCommand::ToggleAutostart,
+            TrayCommand::ToggleIgnoreHotkey,
             TrayCommand::SetLanguage(Language::En),
         ] {
             assert!(command.keeps_menu_open(), "{command:?}");
@@ -434,10 +468,14 @@ mod tests {
         for command in [
             TrayCommand::ChangeHotkey,
             TrayCommand::ChangeMenuHotkey,
+            TrayCommand::OpenIgnoredApps,
             TrayCommand::Exit,
         ] {
             assert!(!command.keeps_menu_open(), "{command:?}");
         }
+        assert!(TrayCommand::ToggleAutostart.is_toggle());
+        assert!(TrayCommand::ToggleIgnoreHotkey.is_toggle());
+        assert!(!TrayCommand::OpenIgnoredApps.is_toggle());
     }
 
     fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {

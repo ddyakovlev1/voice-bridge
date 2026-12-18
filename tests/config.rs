@@ -19,6 +19,7 @@ fn defaults() -> Settings {
         microphone: None,
         language: Language::Ru,
         menu_hotkey: None,
+        ignored_apps: Vec::new(),
     }
 }
 
@@ -41,6 +42,7 @@ fn saved_settings_are_loaded_back() {
         language: Language::En,
         // Ctrl + M
         menu_hotkey: Some(Hotkey(vec![Input::Key(0xA2), Input::Key(0x4D)])),
+        ignored_apps: vec![r"C:\Apps\Alpha.exe".into(), r"D:\Tools\Beta.exe".into()],
     };
     settings.save(&path).unwrap();
     assert_eq!(Settings::load(&path), settings);
@@ -102,6 +104,40 @@ fn old_settings_without_menu_key_read_as_not_set() {
     // пустое сочетание — тоже «не задана»
     fs::write(&path, r#"{"menu_hotkey":[]}"#).unwrap();
     assert_eq!(Settings::load(&path).menu_hotkey, None);
+}
+
+#[test]
+fn ignored_apps_round_trip_and_bad_field_does_not_reset_other_settings() {
+    let path = temp_file("ignored-apps");
+    let apps = [r"C:\Apps\Alpha.exe", r"D:\Tools\Beta.exe"];
+    fs::write(
+        &path,
+        r#"{"ignored_apps":["C:\\Apps\\Alpha.exe","D:\\Tools\\Beta.exe"],"language":"en","memory_mode":"unload_idle"}"#,
+    )
+    .unwrap();
+    let loaded = Settings::load(&path);
+    let saved = serde_json::to_value(&loaded).unwrap();
+    assert_eq!(saved["ignored_apps"], serde_json::json!(apps));
+    assert_eq!(loaded.language, Language::En);
+    assert_eq!(loaded.memory_mode, MemoryMode::UnloadIdle);
+
+    fs::write(
+        &path,
+        r#"{"ignored_apps":"not a list","language":"en","memory_mode":"unload_idle"}"#,
+    )
+    .unwrap();
+    let bad = Settings::load(&path);
+    let saved = serde_json::to_value(&bad).unwrap();
+    assert_eq!(saved["ignored_apps"], serde_json::json!([]));
+    assert_eq!(bad.language, Language::En);
+    assert_eq!(bad.memory_mode, MemoryMode::UnloadIdle);
+
+    fs::write(&path, r#"{"language":"en"}"#).unwrap();
+    let old = Settings::load(&path);
+    assert_eq!(
+        serde_json::to_value(old).unwrap()["ignored_apps"],
+        serde_json::json!([])
+    );
 }
 
 #[test]

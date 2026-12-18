@@ -53,6 +53,8 @@ pub struct Settings {
     pub language: Language,
     /// Клавиша или сочетание, открывающее меню трея; `None` — не задана.
     pub menu_hotkey: Option<Hotkey>,
+    /// Нормализованные пути программ, в которых горячая клавиша диктовки игнорируется.
+    pub ignored_apps: Vec<String>,
 }
 
 impl Default for Settings {
@@ -63,6 +65,7 @@ impl Default for Settings {
             microphone: None,
             language: Language::default(),
             menu_hotkey: None,
+            ignored_apps: Vec::new(),
         }
     }
 }
@@ -111,6 +114,7 @@ impl Settings {
         field(&fields, "microphone", &mut settings.microphone);
         field(&fields, "language", &mut settings.language);
         field(&fields, "menu_hotkey", &mut settings.menu_hotkey);
+        field(&fields, "ignored_apps", &mut settings.ignored_apps);
         settings
     }
 

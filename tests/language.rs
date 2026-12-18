@@ -5,6 +5,7 @@ mod common;
 
 use common::save;
 use voice_bridge::config::{Hotkey, Input, MemoryMode, MouseButton, Settings};
+use voice_bridge::ignore::Program;
 use voice_bridge::lang::{self, Language};
 use voice_bridge::overlay::{self, BARS, Frame, OverlayState, Tone};
 use voice_bridge::theme;
@@ -65,12 +66,31 @@ fn english_screens() {
             "Headset (USB Audio Device)".to_string(),
         ],
         language: Language::En,
+        ignore_until_reboot: false,
+        ignored_apps: 0,
     };
     let menu = tray::menu_preview(&state, Some(0), Some(0), 192);
     save("en-menu.png", &menu, theme::SURFACE_3, 1);
     // «Settings»: клавиша меню не задана
     let settings = tray::menu_preview(&state, Some(4), Some(4), 192);
     save("en-menu-settings.png", &settings, theme::SURFACE_3, 1);
+    let programs = [
+        Program {
+            name: "Notepad".into(),
+            key: r"c:\windows\notepad.exe".into(),
+        },
+        Program {
+            name: "Voice Bridge".into(),
+            key: r"c:\apps\voice-bridge.exe".into(),
+        },
+    ];
+    let ignored = [r"c:\apps\voice-bridge.exe".into()];
+    save(
+        "en-ignore-apps.png",
+        &tray::ignore_apps_preview(&programs, &ignored, Some(0), 0, 192),
+        theme::SURFACE_3,
+        1,
+    );
     let levels = [0.0; BARS];
     for (name, state) in [
         ("en-processing", OverlayState::Processing),

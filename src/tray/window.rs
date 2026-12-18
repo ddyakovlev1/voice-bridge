@@ -343,10 +343,7 @@ impl Session {
                 self.open_sub(row, true);
             }
             Kind::Item => match entry.action {
-                // уже выбранное значение из списка выбирать нечего
-                Some(TrayCommand::ToggleAutostart) => {
-                    self.pending = Some(TrayCommand::ToggleAutostart)
-                }
+                Some(command) if command.is_toggle() => self.pending = Some(command),
                 Some(_) if entry.checked => {}
                 Some(command) if command.keeps_menu_open() => self.pending = Some(command),
                 action => self.done = Some(action),
@@ -651,7 +648,7 @@ impl Session {
 
 /// Левый верхний угол окна размера `size`, сдвинутый в рабочую область `work`; не помещается —
 /// прижато к левому и верхнему краю, чтобы начало меню было видно.
-fn fit_in_work(work: RECT, size: (i32, i32), at: (i32, i32)) -> (i32, i32) {
+pub(super) fn fit_in_work(work: RECT, size: (i32, i32), at: (i32, i32)) -> (i32, i32) {
     (
         at.0.min(work.right - size.0).max(work.left),
         at.1.min(work.bottom - size.1).max(work.top),
@@ -815,7 +812,7 @@ fn alt(up: bool) -> INPUT {
 /// Делает окно меню активным. Меню, открытое клавишей из другой программы, система может
 /// не пустить на передний план: тогда нажатие Alt (своё, помеченное) снимает запрет, и
 /// отпускание приходит уже окну меню.
-fn take_foreground(window: HWND) {
+pub(super) fn take_foreground(window: HWND) {
     // SAFETY: окно создано этим потоком; массивы INPUT своего размера.
     unsafe {
         SetForegroundWindow(window);
@@ -828,7 +825,7 @@ fn take_foreground(window: HWND) {
     }
 }
 
-fn monitor_at(x: i32, y: i32) -> (RECT, i32) {
+pub(super) fn monitor_at(x: i32, y: i32) -> (RECT, i32) {
     // SAFETY: выходные структуры своего размера.
     unsafe {
         let monitor = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST);
@@ -984,6 +981,8 @@ mod tests {
             microphone: None,
             devices: vec!["Гарнитура".into(), "Встроенный".into()],
             language: crate::lang::Language::Ru,
+            ignore_until_reboot: false,
+            ignored_apps: 0,
         }
     }
 
@@ -1147,6 +1146,25 @@ mod tests {
     }
 
     #[test]
+    fn ignore_toggle_works_when_checked_and_app_picker_closes_menu() {
+        let mut chosen = state();
+        chosen.ignore_until_reboot = true;
+        chosen.ignored_apps = 2;
+        let mut s = session_for(&chosen);
+        press(&mut s, &[0x36, 0x36, KEY_1, KEY_1]);
+        assert_eq!(s.pending, Some(TrayCommand::ToggleIgnoreHotkey));
+        assert_eq!(s.done, None, "переключатель оставляет меню открытым");
+
+        let mut s = session_for(&chosen);
+        press(&mut s, &[0x36, 0x36, KEY_2, KEY_2]);
+        assert_eq!(s.done, Some(Some(TrayCommand::OpenIgnoredApps)));
+        assert_eq!(
+            s.pending, None,
+            "окно списка открывается после закрытия меню"
+        );
+    }
+
+    #[test]
     fn digits_in_opened_submenu_belong_to_it_and_first_one_is_not_a_repeat() {
         let mut s = session_for(&state());
         press(&mut s, &[KEY_2, KEY_2, KEY_2]);
@@ -1255,7 +1273,7 @@ mod tests {
         press(&mut s, &[0x35, VK_RETURN, KEY_1, VK_RETURN]);
         assert_eq!(s.done, Some(Some(TrayCommand::ChangeHotkey)));
         let mut s = session_for(&state());
-        press(&mut s, &[0x36, VK_RETURN]);
+        press(&mut s, &[0x37, VK_RETURN]);
         assert_eq!(s.done, Some(Some(TrayCommand::Exit)));
         assert_eq!(s.pending, None);
     }

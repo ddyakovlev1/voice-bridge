@@ -7,6 +7,7 @@ pub mod config;
 pub mod hook;
 pub mod hotkey;
 pub mod icons;
+pub mod ignore;
 pub mod inject;
 pub mod lang;
 pub mod overlay;

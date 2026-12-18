@@ -444,6 +444,11 @@ impl Recognizer {
         self.state == State::Idle
     }
 
+    /// Входит ли ввод в назначенную горячую клавишу.
+    pub fn uses(&self, input: Input) -> bool {
+        self.parts.contains(&input)
+    }
+
     /// Приложение само закончило запись (предел длины, нет микрофона).
     pub fn reset(&mut self) {
         self.state = State::Idle;
@@ -455,5 +460,23 @@ impl Recognizer {
         // повторять нажатие, отпускание которого потеряно, поздно
         verdict.actions.retain(|a| !matches!(a, Action::Replay(_)));
         verdict
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uses_reports_only_configured_inputs() {
+        let recognizer = Recognizer::new(Hotkey(vec![
+            Input::Key(0xA3),
+            Input::Mouse(MouseButton::X1),
+        ]));
+
+        assert!(recognizer.uses(Input::Key(0xA3)));
+        assert!(recognizer.uses(Input::Mouse(MouseButton::X1)));
+        assert!(!recognizer.uses(Input::Key(0x41)));
+        assert!(!recognizer.uses(Input::WheelUp));
     }
 }

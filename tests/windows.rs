@@ -188,6 +188,8 @@ fn state() -> MenuState {
         microphone: None,
         devices: vec!["Гарнитура".into(), "Встроенный".into()],
         language: voice_bridge::lang::Language::Ru,
+        ignore_until_reboot: false,
+        ignored_apps: 0,
     }
 }
 
@@ -263,6 +265,9 @@ fn drive_once(
     let sender = thread::spawn(move || {
         let window = wait_for("VoiceBridgeMenu");
         assert_ne!(window, 0, "окно меню не появилось");
+        // `take_foreground` может послать синтетический Alt; даём его отпусканию
+        // попасть в очередь, прежде чем адресно отправлять WM_KEYDOWN теста.
+        thread::sleep(Duration::from_millis(100));
         let post = |keys: &[u16]| {
             // очередь сообщений сохраняет порядок: пауз между клавишами не нужно
             for &key in keys {

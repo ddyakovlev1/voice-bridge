@@ -159,6 +159,27 @@ pub fn entries(state: &MenuState) -> Vec<Entry> {
         ),
     ];
 
+    let mut ignored_apps = Entry::item(
+        tr("В программах…", "In apps…"),
+        TrayCommand::OpenIgnoredApps,
+    );
+    if state.ignored_apps > 0 {
+        ignored_apps = ignored_apps.hint(format!(
+            "{}: {}",
+            tr("выбрано", "selected"),
+            state.ignored_apps
+        ));
+    }
+    let ignore = vec![
+        Entry::item(
+            tr("Игнорировать", "Ignore"),
+            TrayCommand::ToggleIgnoreHotkey,
+        )
+        .checked(state.ignore_until_reboot)
+        .hint(tr("до перезагрузки", "until reboot").to_string()),
+        ignored_apps,
+    ];
+
     vec![
         Entry::submenu(tr("Микрофон", "Microphone"), microphones),
         Entry::submenu(tr("Режим памяти", "Memory mode"), memory),
@@ -169,6 +190,7 @@ pub fn entries(state: &MenuState) -> Vec<Entry> {
         .checked(state.autostart),
         Entry::submenu(tr("Язык (Language)", "Language"), languages),
         Entry::submenu(tr("Настройки", "Settings"), keys),
+        Entry::submenu(tr("Игнорирование нажатий", "Ignore key presses"), ignore),
         Entry::separator(),
         Entry::item(tr("Выход", "Exit"), TrayCommand::Exit),
     ]
@@ -657,6 +679,8 @@ mod tests {
             microphone: None,
             devices: vec!["Гарнитура".into()],
             language: Language::Ru,
+            ignore_until_reboot: false,
+            ignored_apps: 0,
         }
     }
 
@@ -680,6 +704,26 @@ mod tests {
     }
 
     #[test]
+    fn ignore_hotkey_menu_has_a_submenu_in_the_sixth_root_position() {
+        crate::lang::set(Language::Ru);
+        let root = entries(&state());
+        assert_eq!(root[5].label, "Игнорирование нажатий");
+        assert_eq!(root[5].kind, Kind::Submenu);
+        assert_eq!(
+            root[5]
+                .children
+                .iter()
+                .map(|entry| entry.label.as_str())
+                .collect::<Vec<_>>(),
+            ["Игнорировать", "В программах…"]
+        );
+        let panel = Panel::new(root, 96, i32::MAX);
+        assert_eq!(panel.number(5), Some(6));
+        assert_eq!(panel.number(6), None);
+        assert_eq!(panel.number(7), Some(7));
+    }
+
+    #[test]
     fn root_lists_settings_last_and_keys_inside_settings() {
         crate::lang::set(Language::Ru);
         let root = entries(&state());
@@ -692,11 +736,12 @@ mod tests {
                 "Запускать вместе с Windows",
                 "Язык (Language)",
                 "Настройки",
+                "Игнорирование нажатий",
                 "",
                 "Выход"
             ]
         );
-        assert_eq!(root[5].kind, Kind::Separator);
+        assert_eq!(root[6].kind, Kind::Separator);
         assert_eq!(root[4].kind, Kind::Submenu);
         let keys = &root[4].children;
         assert_eq!(keys.len(), 2);
@@ -706,6 +751,24 @@ mod tests {
         assert_eq!(keys[1].label, "Клавиша меню…");
         assert_eq!(keys[1].action, Some(TrayCommand::ChangeMenuHotkey));
         assert_eq!(keys[1].hint.as_deref(), Some("не задана"));
+        assert_eq!(root[5].kind, Kind::Submenu);
+        assert_eq!(
+            root[5]
+                .children
+                .iter()
+                .map(|entry| entry.label.as_str())
+                .collect::<Vec<_>>(),
+            ["Игнорировать", "В программах…"]
+        );
+        assert_eq!(
+            root[5].children[0].action,
+            Some(TrayCommand::ToggleIgnoreHotkey)
+        );
+        assert_eq!(root[5].children[0].hint.as_deref(), Some("до перезагрузки"));
+        assert_eq!(
+            root[5].children[1].action,
+            Some(TrayCommand::OpenIgnoredApps)
+        );
 
         let mut named = state();
         named.menu_hotkey = Some("Ctrl + Alt + M".into());
@@ -713,20 +776,34 @@ mod tests {
             entries(&named)[4].children[1].hint.as_deref(),
             Some("Ctrl + Alt + M")
         );
+        named.ignore_until_reboot = true;
+        named.ignored_apps = 3;
+        let ignore = &entries(&named)[5].children;
+        assert!(ignore[0].checked);
+        assert_eq!(ignore[1].hint.as_deref(), Some("выбрано: 3"));
     }
 
     #[test]
     fn numbers_skip_separators_and_count_from_one() {
         let root = Panel::new(entries(&state()), 96, i32::MAX);
-        let numbers: Vec<Option<usize>> = (0..7).map(|i| root.number(i)).collect();
+        let numbers: Vec<Option<usize>> = (0..8).map(|i| root.number(i)).collect();
         assert_eq!(
             numbers,
-            [Some(1), Some(2), Some(3), Some(4), Some(5), None, Some(6)]
+            [
+                Some(1),
+                Some(2),
+                Some(3),
+                Some(4),
+                Some(5),
+                Some(6),
+                None,
+                Some(7)
+            ]
         );
-        assert_eq!(root.index_of(6), Some(6));
+        assert_eq!(root.index_of(6), Some(5));
         assert_eq!(root.index_of(5), Some(4));
         assert_eq!(root.index_of(0), None);
-        assert_eq!(root.index_of(7), None);
+        assert_eq!(root.index_of(7), Some(7));
 
         let panel = panel_of(&[false, true, false, true]);
         assert_eq!(panel.number(0), None);
